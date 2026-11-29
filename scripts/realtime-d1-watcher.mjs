@@ -154,6 +154,14 @@ async function handleOne(item) {
   console.log(`[watcher] UPSERT ${item.id} ok bytes≈${JSON.stringify(row).length}`);
 }
 
+// ═══ pacing ضد العواصف (7429): أي bulk UPDATE كيطلق آلاف notifies — بلا pacing
+// الـ watcher كيغرق D1 → catalog API كيدير 500 للموقع كامل. الحل: تنفس بين POSTs.
+const PACE_MS = Number(process.env.SYNC_PACE_MS || 120);        // بين كل POST عادي
+const BULK_PACE_MS = Number(process.env.SYNC_BULK_PACE_MS || 600); // ملي backlog كبير
+const BULK_THRESHOLD = 300;   // فوق هادا نتنفسو أبطأ
+const HTTP_SOFT_MAX = 40;     // فشالات HTTP متتالية قبل exit (429/5xx كيتعاودو — D1 كيبرد)
+const HTTP_BACKOFF_MS = 2500; // انتظار طويل على كل فشل HTTP
+
 async function drain() {
   if (draining) return;
   draining = true;
@@ -163,6 +171,12 @@ async function drain() {
       try {
         await handleOne(item);
         consecutiveFailures = 0;
+        // pacing — ما كنجريش بلا تنفس (حتى الـ 7429 ما يطلعش)
+        const pace = queue.length > BULK_THRESHOLD ? BULK_PACE_MS : PACE_MS;
+        if (pace > 0) await new Promise((r) => setTimeout(r, pace));
+        if (queue.length > BULK_THRESHOLD && queue.length % 100 === 0) {
+          console.warn(`[watcher] backlog=${queue.length} — pacing ${pace}ms · إلا كان الـ bulk كبير: فسخ التريگرات مؤقتاً وجري push-local-to-d1.mjs`);
+        }
       } catch (e) {
         consecutiveFailures++;
         const msg = e && e.message ? e.message : String(e);
@@ -171,11 +185,15 @@ async function drain() {
           console.error('[watcher] FATAL: السرّ مرفوض — قارن ADMIN_PASSWORD فالـ ps1 مع wrangler secret');
           process.exit(1);
         }
-        if (consecutiveFailures >= 3) {
-          console.error('[watcher] FATAL: 3 فشالات متتالية — exit(1) باش PM2 يعاود يقلّع نظيف');
+        // فشالات HTTP (429 rate-limit ولا 5xx overload 7429) = soft — كيتعاودو بـ backoff طويل
+        // — الطابور ما كيضيعش: exit يخسّر الـ notifies اللي فالذاكرة
+        const isHttp = msg.startsWith('HTTP_');
+        const maxFails = isHttp ? HTTP_SOFT_MAX : 3;
+        if (consecutiveFailures >= maxFails) {
+          console.error(`[watcher] FATAL: ${maxFails} فشالات متتالية — exit(1) باش PM2 يعاود يقلّع نظيف`);
           process.exit(1);
         }
-        await new Promise((r) => setTimeout(r, 1500)); // backoff قصير قبل إعادة المحاولة
+        await new Promise((r) => setTimeout(r, isHttp ? HTTP_BACKOFF_MS : 1500));
         queue.unshift(item);
       }
     }
@@ -194,8 +212,8 @@ function onNotify(payload) {
       return;
     }
     queue.push({ op: op === 'DELETE' ? 'DELETE' : 'UPSERT', id });
-    if (queue.length > 50) {
-      console.warn(`[watcher] backlog=${queue.length} — bulk sync? إلا كتبغي تختصر: جري push-local-to-d1.mjs (كيفضي الطابور ونفس النتيجة)`);
+    if (queue.length === 51) {
+      console.warn(`[watcher] backlog=${queue.length} — bulk sync كيتشاف! ما تقلقش: pacing خدّام وكل صف كيوصلو. إلا كان الـ bulk ضخم (آلاف): أسرع تجري push-local-to-d1.mjs مباشرة`);
     }
     void drain();
   } catch (e) {
