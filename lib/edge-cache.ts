@@ -13,7 +13,7 @@
 // bump التسجيل من /api/edge-cache-purge = مفاتيح جديدة فوراً → الطبقة
 // الديال Worker كتفقى عند أول طلب بعد التعديل.
 // v2.1 — الطبقتين مفصولات: zone cache (القدامية، cf-cache-status) تحمل
-// s-maxage=15s soft — كل تعمير تاعها كيدوز من بوابة النسخة (مقاوم للـ
+// s-maxage=300s soft — كل تعمير تاعها كيدوز من بوابة النسخة (مقاوم للـ
 // resurrection: الرد القديم ما يمكنش يعمر الـ zone بعد انتشار KV).
 // الطبقة ديال Worker كتخزن بـ max-age=TTL الأصلي (60-3600s) = حماية DB.
 // fail-open: KV ما جابش = نسخة '' = مفاتيح بلا __cv = نفس سلوك H.1.
@@ -27,8 +27,11 @@ const VERSION_MICROCACHE_MS = 5_000;
 // قراءة KV وحدة كل 5s لكل isolate (كوتا KV: 100k قراءة/يوم)
 let versionCache: { v: string; at: number } = { v: '', at: 0 };
 // v2.1 — TTL "soft" تاع zone cache (الطبقة القدامية): النسخة كتجدد عبر الـ Worker
-// كل 15s — بعد التعديل الطبقة القدامية كتفقى ف≤15s+انتشار KV بدل 2-10 دقائق.
-const ZONE_SOFT_TTL_S = 15;
+// كل 300s — بعد التعديل الطبقة القدامية كتفقى ف≤300s+انتشار KV بدل 2-10 دقائق.
+// (v2.2 2026-11-29: 15→300 بتوصية الـ audit المعتمدة من المالك — أرخص بكثير
+//  على الأوريجين. التصحيح يبقى فوري عبر بوابة __cv: bump تاع KV كيبدّل مفاتيح
+//  الـ Cache فوراً، الـ TTL برك كيحكم تعمير الـ zone العادي بين التبديلات.)
+const ZONE_SOFT_TTL_S = 300;
 
 async function getCatalogVersion(): Promise<string> {
   const now = Date.now();
@@ -125,13 +128,13 @@ export async function withEdgeCache(
       await cache.put(cacheKey, putRes);
       try { res.headers.set(EDGE_CACHE_HEADER, 'MISS'); } catch { /* cosmetic */ }
       // 🔑 v2.1 — الطبقات مفصولة:
-      //   zone cache (قدام) ← s-maxage=15s "soft" فقط — كل 15s الـ zone كتنقضي
+      //   zone cache (قدام) ← s-maxage=300s "soft" فقط — كل 300s الـ zone كتنقضي
       //   وكتعاود تعمّر عبر الـ Worker → كل تعمير كيدوز من بوابة __cv (نسخة KV)
       //   = مقاوم للـ "resurrection" (الرد القديم ما يمكنش يعمر الـ zone من بعد
       //   ما النسخة الجديدة توصل للـ PoP). الأثر على الكوتا: عند HIT الـ Worker
-      //   ما كيتنفذش بزال — الاستدعاءات الزايدة = تعمير وحدة كل 15s لكل PoP.
+      //   ما كيتنفذش بزال — الاستدعاءات الزايدة = تعمير وحدة كل 300s لكل PoP.
       //   الطبقة ديال Worker (تحت) ← max-age=ttl الأصلي (60-3600s) — كيحمي الـ DB.
-      //   النتيجة بعد التعديل: فوري فمنطقة الأدمن، ≤~75s عالمياً (انتشار KV
+      //   النتيجة بعد التعديل: فوري فمنطقة الأدمن، ≤~360s عالمياً (انتشار KV
       //   ≤60s + window الـ zone) بدل 2-10 دقائق.
       try {
         res.headers.set('Cache-Control', `public, s-maxage=${ZONE_SOFT_TTL_S}`);
