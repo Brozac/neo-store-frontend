@@ -1,12 +1,13 @@
-// lib/db-ro.ts — F106 HYPERDRIVE-RO — اتصال قراءة-فقط للكاتالوغ عبر Hyperdrive
+// lib/db-ro.ts — F106 legacy RO path — قراءة الكاتالوگ عبر DIRECT_DATABASE_URL
 // ═══════════════════════════════════════════════════════════════════════
-// الهدف: صفحات ISR (المنتج/المرتبطون/القائمة/الكونفيگ/sitemap) كتولي كتجيب
-// من Supabase نيشان عبر Hyperdrive — Render يطيح، الكاتالوگ يبقى حي.
+// الهدف (تاريخي): صفحات ISR كانت كتجيب من Supabase نيشان — دابا القراءات
+// على D1 (lib/d1-catalog.ts) وهاد المسار بقى fallback احتياطي فقط.
 //
 // سلسلة المصادر (أول وحدة متوفرة تكسب):
-//   1) env.HYPERDRIVE.connectionString  ← إنتاج (Worker + binding في wrangler.jsonc)
-//   2) DIRECT_DATABASE_URL              ← محلي/CI (نفس دور laclarc_ro، بلا Hyperdrive)
-//   3) null                             ← ما كاين والو → المنادي كيرجع للـ API الباك
+//   1) env.HYPERDRIVE?.connectionString ← (binding تحيّدت من wrangler.jsonc
+//      2026-11-29 — الكونفيگ محيّ من الحساب؛ undefined دائماً فالإنتاج)
+//   2) DIRECT_DATABASE_URL              ← fallback الفعلي دابا (نفس دور laclarc_ro)
+//   3) null                             ← ما كاين والو → المنادي كيرجع للـ API الباك/D1
 //
 // 🔒 الأمان: الدور laclarc_ro في Supabase = SELECT فقط على products /
 //    store_settings / categories (بوليسيات RLS ro_select_*). أي كتابة

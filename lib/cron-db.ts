@@ -4,7 +4,9 @@
 //    داخل scheduled() الكونتكس ما كاينش — الـ cron كيتحصل على env مباشرة من
 //    custom-worker.ts. هادا الوحيد اللي كيفتح عملاء postgres من env المعطى:
 //   · openRwSql(env) ← env.RW_DATABASE_URL (سرّ laclarc_rw — موجود حياً)
-//   · openRoSql(env) ← env.HYPERDRIVE.connectionString (laclarc_ro SELECT فقط)
+//   · openRoSql(env) ← env.HYPERDRIVE?.connectionString → DIRECT_DATABASE_URL fallback
+//     (HYPERDRIVE binding تحيّدت من wrangler.jsonc 2026-11-29 — الكونفيگ 5ccf5cf2
+//      محيّ من الحساب من بعد ترحيل الكاتالوگ لـ D1؛ binding معلّق = مصدر errors مستقبلية)
 //
 // ⚠️ الإغلاق: هنا إغلاق صريح فـ finally مسموح — عكس pb-db (إغلاق مؤجل 8s) —
 //    لأن الـ cron كيجري كل الاستعلامات بالتتابع قبل ما يسد (ما كاينش سباق
@@ -45,7 +47,7 @@ export async function openRwSql(env: CfCronEnv): Promise<CronSql | null> {
   }
 }
 
-/** القراءة — env.HYPERDRIVE.connectionString (laclarc_ro — SELECT فقط بـ RLS) */
+/** القراءة — env.HYPERDRIVE?.connectionString → DIRECT_DATABASE_URL (fallback فعال بعد تحييد الـ binding) */
 export async function openRoSql(env: CfCronEnv): Promise<CronSql | null> {
   const cs = env.HYPERDRIVE?.connectionString ||
     (typeof process.env.DIRECT_DATABASE_URL === 'string' ? process.env.DIRECT_DATABASE_URL : '');
