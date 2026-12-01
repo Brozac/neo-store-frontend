@@ -18,7 +18,7 @@ import {
   DEFAULT_CONFIG,
   type SiteVisibilityConfig,
 } from './siteConfig';
-// 🆕 F106 — قراءة store_settings عبر Hyperdrive قبل مسار الـ API
+// 🆕 F106 → phase-3 — قراءة store_settings من D1 (env.DB)
 import { dbSettings } from './db-reads';
 
 const BACKEND_URL = (
@@ -28,7 +28,7 @@ const BACKEND_URL = (
 export const VISIBILITY_TAG = 'visibility';
 
 export async function getServerVisibility(): Promise<SiteVisibilityConfig> {
-  // 🆕 F106 — DB أولاً (store_settings عبر Hyperdrive — undefined → المسار القديم للـ API)
+  // 🆕 phase-3 — DB أولاً (undefined → المسار البديل للـ API)
   const db = await dbSettings();
   if (db !== undefined) {
     return configFromBackendLists(db.hidden_routes, db.hidden_sections, db.show_reels);

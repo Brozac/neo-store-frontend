@@ -104,7 +104,7 @@ function HomeContent() {
   const searchParams = useSearchParams();
   const searchQuery = searchParams.get('search') || '';
   const categoryQuery = searchParams.get('category') || '';
-  // 🔧 F107 — مسارات نسبية: الكاتالوگ كيتخدم من الـ Worker نفسو (proxy → db-ro)
+  // 🔧 F107 — مسارات نسبية: الكاتالوگ كيتخدم من الـ Worker نفسو (proxy → D1)
   const API_URL = '';
 
   const [dealsProducts, setDealsProducts] = useState<any[]>([]);

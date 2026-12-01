@@ -14,7 +14,7 @@
 // عقد الاتزان: أي فشل قاتل (auth · اتصال PG · 3 فشالات متتالية) = exit(1)
 // → PM2 كيعاود يقلّع براسو. ما كاينش فين يهرب الدور: إما كيخدم أو كيتقلّع.
 //
-// ⚠️ نفس عقد lib/variants-slim.ts: variants كتخزن بالمفاتيح النحيفة فقط
+// ⚠️ عقد variants المنحفة (سابقاً lib/variants-slim.ts — انحذف phase-3): variants كتخزن بالمفاتيح النحيفة فقط
 //    (vid · variantKey · variantImage · variantNameEn · variantSellPrice)
 //    — inventories عمرها ما كتسافر للـ edge.
 // ═══════════════════════════════════════════════════════════════════════
@@ -27,7 +27,7 @@ const PG_URL = (process.env.LOCAL_DATABASE_URL || '').trim();
 if (!PG_URL) { console.error('[watcher] FATAL: LOCAL_DATABASE_URL خاوي'); process.exit(1); }
 if (!ADMIN_PASSWORD) { console.error('[watcher] FATAL: ADMIN_PASSWORD خاوي'); process.exit(1); }
 
-// ─── shaping — نفس عقد lib/variants-slim.ts + migrations/d1_schema.sql ───
+// ─── shaping — عقد variants المنحفة + migrations/d1_schema.sql ───
 const VARIANT_KEEP_KEYS = ['vid', 'variantKey', 'variantImage', 'variantNameEn', 'variantSellPrice'];
 const JSON_COLS = ['images', 'variants', 'colors', 'sizes', 'patterns', 'colour_names', 'size_names'];
 const TEXT_COLS = ['title', 'description', 'image_url', 'pattern', 'origin', 'composition', 'category', 'video_url', 'material', 'seo_title', 'seo_meta_description', 'cj_product_id'];

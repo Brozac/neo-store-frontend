@@ -1,4 +1,4 @@
-// GET /api/products/deals — F107 (proxy → fallback: db-ro) — server.js:3170
+// GET /api/products/deals — F107 (proxy → D1) — server.js:3170
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
 import { dbDeals } from '@/lib/db-reads';

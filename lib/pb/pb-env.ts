@@ -1,5 +1,5 @@
 // lib/pb/pb-env.ts — Phase B: access to Cloudflare runtime (env + waitUntil)
-// نفس النمط المثبت في lib/db-ro.ts (F106) — getCloudflareContext({async:true})
+// نفس النمط المثبت في lib/d1.ts (F106، سابقاً db-ro.ts — انحذف phase-3) — getCloudflareContext({async:true})
 
 export interface PbRuntime {
   env: Record<string, unknown>;

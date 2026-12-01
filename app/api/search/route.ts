@@ -1,4 +1,4 @@
-// GET /api/search?q= — F107 (proxy → fallback: db-ro) — سقف 5 — server.js:2534
+// GET /api/search?q= — F107 (proxy → D1) — سقف 5 — server.js:2534
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
 import { dbSearch } from '@/lib/db-reads';

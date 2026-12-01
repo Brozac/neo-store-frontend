@@ -72,7 +72,7 @@ export default function HeroSection({ trendingProducts }: HeroSectionProps = {})
     return () => clearInterval(timer);
   }, []);
 
-  // 🔧 F107 — مسارات نسبية (Worker: proxy → db-ro) · <GlassIcon ch="✨" size="xs" /> Tenet #4 + fallback
+  // 🔧 F107 — مسارات نسبية (Worker: proxy → D1) · <GlassIcon ch="✨" size="xs" /> Tenet #4 + fallback
   const API_URL = '';
 
   // 🔄 ROTATE-V2 — الصفحة عشوائية داخل الـ effect (بلا state ولا sessionStorage):

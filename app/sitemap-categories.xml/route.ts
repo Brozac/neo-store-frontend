@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isCategoryHidden } from '@/lib/siteConfig';
 import { getServerVisibility } from '@/lib/visibilityServer';
-// 🩹 F109 — شجرة الفئات من Hyperdrive RO (نفس مصدر /api/categories fallback)
+// 🩹 F109 → phase-3 — شجرة الفئات من D1 (نفس مصدر /api/categories fallback)
 import { dbCategoriesTree } from '@/lib/db-reads';
 
 const SITE_URL = process.env.NEXT_PUBLIC_FRONTEND_URL || 'https://laclarc.com';

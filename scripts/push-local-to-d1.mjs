@@ -27,7 +27,7 @@ if (!PG_URL) {
   process.exit(1);
 }
 
-// ─── shaping — نفس عقد watcher (lib/variants-slim.ts + d1_schema.sql) ───
+// ─── shaping — نفس عقد watcher (variants المنحفة + d1_schema.sql) ───
 const VARIANT_KEEP_KEYS = ['vid', 'variantKey', 'variantImage', 'variantNameEn', 'variantSellPrice'];
 const JSON_COLS = ['images', 'variants', 'colors', 'sizes', 'patterns', 'colour_names', 'size_names'];
 const TEXT_COLS = ['title', 'description', 'image_url', 'pattern', 'origin', 'composition', 'category', 'video_url', 'material', 'seo_title', 'seo_meta_description', 'cj_product_id'];

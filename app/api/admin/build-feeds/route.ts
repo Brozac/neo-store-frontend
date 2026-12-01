@@ -2,7 +2,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // نفس المهلة اللي كيجريها cron "0 3 * * *" — مشغلة يدوياً من اللوحة:
 //   · adminGuard (جلسة أدمن + CSRF origin) — نفس نمط sync-single-product
-//   · كيقرا الكاتالوگ من Hyperdrive (keyset pagination · صفر OFFSET)
+//   · كيقرا الكاتالوگ من D1 (keyset pagination · صفر OFFSET)
 //   · كيرفع feeds/merchant-feed.xml + feeds/merchant-feed-usd.xml إلى MEDIA_BUCKET
 //   · الرد: العدادات + المدة — الحد الأقصى ~2-3 دقايق (CPU 30s Paid — كافي:
 //     التوليد في Postgres والـ worker pass-through)

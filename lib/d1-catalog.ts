@@ -2,7 +2,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 // مرايا db-reads.ts بنفس الأشكال حرفياً — المصدر: D1 (SQLite dialect).
 // العقد tri-state نفسو: undefined = D1 غير متوفرة/فشل → المنادي كيرجع
-// للمسار القديم (Hyperdrive) — صفر regression على السلوك الحالي.
+// للمسار البديل (undefined → 500/fallback تاع المنادي) — صفر regression على السلوك الحالي.
 //
 // الفرق عن Postgres (موثق):
 //   · ILIKE   → LIKE (SQLite ASCII case-insensitive — نفس السلوك للسلاگات)

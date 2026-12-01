@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-// 🆕 F106 — minimal count عبر Hyperdrive قبل مسار الـ API
+// 🆕 F106 → phase-3 — minimal count من D1 (env.DB)
 import { dbProductsMinimal } from '@/lib/db-reads';
 
 const SITE_URL = process.env.NEXT_PUBLIC_FRONTEND_URL || 'https://laclarc.com';

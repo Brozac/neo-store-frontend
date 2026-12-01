@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
 import ProductDetailsClient from './ProductDetailsClient';
 import ProductViewBeacon from './ProductViewBeacon';
-// 🆕 F106 HYPERDRIVE-RO — القراءات السيرفرية من Supabase نيشان (render واقف = الكاتالوگ حي)
+// 🆕 phase-3 D1-native — القراءات السيرفرية من D1 (env.DB)
 // العقد: dbProduct → undefined (ما كاينش DB) / null (404) / الصف.
 // أي فشل DB كيرجع أوتوماتيكياً لمسار الـ API الباك تحت — سلوك اليوم محفوظ بالكامل.
 import { dbProduct, dbRelated, dbProductsLimit } from '@/lib/db-reads';

@@ -53,7 +53,7 @@ export async function pbProxy(
   try {
     const url = pbBackendBase() + backendPath;
     const method = request.method.toUpperCase();
-    // 🩹 F110 timeout تكيفي: GET catalog = fail-fast 4s (fallback Hyperdrive)
+    // 🩹 F110 timeout تكيفي: GET catalog = fail-fast 4s (fallback D1)
     //    الكتابات (checkout/auth) = 10s — Render خاصو وقت كامل
     const t = timeoutMs ?? (method === 'GET' || method === 'HEAD' ? 4000 : 10000);
     const headers = filterHeaders(request);

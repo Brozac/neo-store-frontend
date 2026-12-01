@@ -1,4 +1,4 @@
-// GET /api/categories — F107 (proxy → fallback: db-ro) — شجرة + صور — server.js:1578
+// GET /api/categories — F107 (proxy → D1) — شجرة + صور — server.js:1578
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
 import { dbCategoriesTree } from '@/lib/db-reads';

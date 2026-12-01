@@ -1,4 +1,4 @@
-// GET /api/products/by-ids — F107 (proxy → fallback: db-ro) — المفضلة — server.js:3146
+// GET /api/products/by-ids — F107 (proxy → D1) — المفضلة — server.js:3146
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
 import { dbProductsByIds } from '@/lib/db-reads';

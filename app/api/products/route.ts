@@ -1,4 +1,4 @@
-// GET /api/products — F107 CATALOG-LIVE (proxy → fallback: db-ro كامل)
+// GET /api/products — F107 CATALOG-LIVE (proxy → D1 كامل)
 // نفس الانقسامات حرفياً من server.js:2991:
 //   minimal=1 → sitemap chunk · page=N → page/mosaic mode · count=1 → عدّاد
 //   search/category → بحث صارم · limit=N (≤50) → hero/products-list · bare → FULL_CAP
@@ -37,7 +37,7 @@ export async function GET(request: Request) {
   const proxied = await pbProxy(request, '/api/products' + url.search);
   if (proxied) return proxied;
 
-  // 2) fallback أصلي — الكاتالوگ من Supabase (Hyperdrive RO)
+  // 2) fallback أصلي — الكاتالوگ من D1 (env.DB)
   try {
     const q = url.searchParams;
 

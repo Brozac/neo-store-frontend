@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isCategoryHidden } from '@/lib/siteConfig';
 import { getServerVisibility } from '@/lib/visibilityServer';
-// 🆕 F106 — minimal chunk عبر Hyperdrive قبل مسار الـ API
+// 🆕 F106 → phase-3 — minimal chunk من D1 (env.DB)
 import { dbProductsMinimal } from '@/lib/db-reads';
 
 const SITE_URL = process.env.NEXT_PUBLIC_FRONTEND_URL || 'https://laclarc.com';

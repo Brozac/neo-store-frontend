@@ -21,7 +21,7 @@ export default function SearchBar() {
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   
   const searchRef = useRef<HTMLDivElement>(null);
-  // 🔧 F107 — /api/search نسبية (Worker: proxy → db-ro)
+  // 🔧 F107 — /api/search نسبية (Worker: proxy → D1)
   const API_BASE_URL = '';
 
   // 🩹 F#27-resp: خانة البحث كتعمر بالكلمة من الـ URL (?search=) — المالك كان كيجي للنتائج

@@ -12,7 +12,7 @@ export default function FavoritesPage() {
   const [loading, setLoading] = useState(true);
   const [touchedProductId, setTouchedProductId] = useState<string | null>(null);
 
-  // 🔧 F107 — by-ids نسبية (Worker: proxy → db-ro)
+  // 🔧 F107 — by-ids نسبية (Worker: proxy → D1)
   const API_BASE_URL = '';
 
   const fetchFavorites = useCallback(async () => {

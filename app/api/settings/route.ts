@@ -1,4 +1,4 @@
-// GET /api/settings — F107 (proxy → fallback: db-ro) — store_settings العمومية — server.js:3847
+// GET /api/settings — F107 (proxy → D1) — store_settings العمومية — server.js:3847
 // dbSettings كتطبق نفس التحول: hidden_routes/hidden_sections قوائم، الباقي boolean.
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
@@ -21,7 +21,7 @@ export async function GET(request: Request) {
   try {
     const settings = await withRetry(() => dbSettings());
     if (settings !== undefined) return NextResponse.json(settings);
-    // 🩹 phase-2 (2026-11-28): settings غير متوفرة (D1 بلا جدول بعد ولا Hyperdrive مات)
+    // 🩹 phase-2 (2026-11-28): settings غير متوفرة (فشل D1)
     //    = defaults فارغة بدل 500 — الفرونت كيتعامل مع الغياب (عقد PUBLIC_SETTING_KEYS:
     //    "المفاتيح الغائبة كيبقاو غائبين — الفرونت خدام على الحضور")
     return NextResponse.json({}, { headers: { 'Cache-Control': 'no-store' } });
