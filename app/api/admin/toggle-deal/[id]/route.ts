@@ -1,8 +1,9 @@
-// PUT /api/admin/toggle-deal/[id] — Phase I · phasei_toggle_deal
+// PUT /api/admin/toggle-deal/[id] — Phase II · D1
 // Lightning Deal ⚡ — الرد {is_sourced} (نفس عقد الباك القديم)
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn } from '@/lib/admin-db';
+import { withDb } from '@/lib/admin-db';
+import { adminToggleDeal } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +20,7 @@ export async function PUT(
     return NextResponse.json({ error: 'bad_id' }, { status: 400 });
   }
 
-  const r = await withDb((sql) => callFn(sql, 'phasei_toggle_deal', [pid]));
+  const r = await withDb((db) => adminToggleDeal(db, pid));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error }, { status: 400 });

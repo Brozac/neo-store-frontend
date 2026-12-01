@@ -1,8 +1,9 @@
-// PUT /api/admin/update-category/[id] — Phase I · phasei_set_product_category
+// PUT /api/admin/update-category/[id] — Phase II · D1
 // {category: slugPath} — bad_category → 400
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn, statusFor } from '@/lib/admin-db';
+import { withDb, statusFor } from '@/lib/admin-db';
+import { adminSetProductCategory } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +25,7 @@ export async function PUT(
     return NextResponse.json({ error: 'bad_input' }, { status: 400 });
   }
 
-  const r = await withDb((sql) => callFn(sql, 'phasei_set_product_category', [pid, category]));
+  const r = await withDb((db) => adminSetProductCategory(db, pid, category));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error }, { status: statusFor(r) });

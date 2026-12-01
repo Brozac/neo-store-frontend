@@ -1,8 +1,9 @@
-// GET /api/admin/search-products?q= — Phase I · phasei_search_products
+// GET /api/admin/search-products?q= — Phase II · D1
 // آخر 30 منتج / بحث بالعنوان أو ID — bare array
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn } from '@/lib/admin-db';
+import { withDb } from '@/lib/admin-db';
+import { adminSearchProducts } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +16,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'bad_input' }, { status: 400 });
   }
 
-  const r = await withDb((sql) => callFn(sql, 'phasei_search_products', [q]));
+  const r = await withDb((db) => adminSearchProducts(db, q));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   return NextResponse.json(r);
 }

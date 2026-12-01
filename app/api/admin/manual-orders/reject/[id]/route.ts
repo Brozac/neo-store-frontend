@@ -1,8 +1,9 @@
-// PUT /api/admin/manual-orders/reject/[id] — Phase I · phasei_manual_reject
+// PUT /api/admin/manual-orders/reject/[id] — Phase II · D1
 // سبب الإلغاء إجباري (audit trail) — نفس العقد
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn, statusFor } from '@/lib/admin-db';
+import { withDb, statusFor } from '@/lib/admin-db';
+import { adminManualReject } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +25,7 @@ export async function PUT(
     return NextResponse.json({ error: 'reason_required' }, { status: 400 });
   }
 
-  const r = await withDb((sql) => callFn(sql, 'phasei_manual_reject', [orderId, reason]));
+  const r = await withDb((db) => adminManualReject(db, orderId, reason));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error, status: r.status }, { status: statusFor(r) });

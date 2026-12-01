@@ -1,8 +1,9 @@
-// PUT /api/admin/manual-orders/approve/[id] — Phase I · phasei_manual_approve
+// PUT /api/admin/manual-orders/approve/[id] — Phase II · D1
 // v2 verification إجبارية: verified_amount + declared_amount + mismatch (audit trail)
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn, statusFor } from '@/lib/admin-db';
+import { withDb, statusFor } from '@/lib/admin-db';
+import { adminManualApprove } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -26,9 +27,7 @@ export async function PUT(
     return NextResponse.json({ error: 'bad_input' }, { status: 400 });
   }
 
-  const r = await withDb((sql) =>
-    callFn(sql, 'phasei_manual_approve', [orderId, verified, declared, mismatch]),
-  );
+  const r = await withDb((db) => adminManualApprove(db, orderId, verified, declared, mismatch));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error, status: r.status }, { status: statusFor(r) });

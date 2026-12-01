@@ -1,22 +1,19 @@
-// POST /api/admin/backfill-categories — Phase I · phasei_backfill_categories
-// تحديث أقسام كل المنتجات الموجودة (statement واحد) — {ok,updated}
+// POST /api/admin/backfill-categories — moved-to-local (التحجير 2026-12-01)
+// backfill على الماستر (PG) برك — D1 كيتلقى بالسينك.
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn } from '@/lib/admin-db';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   const denied = await adminGuard(request);
   if (denied) return denied;
-
-  const r = await withDb((sql) => callFn(sql, 'phasei_backfill_categories', []));
-  if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
-  if (r.ok === false) {
-    return NextResponse.json({ error: r.error }, { status: 400 });
-  }
-  return NextResponse.json({
-    ok: true,
-    message: `Backfill done — ${r.updated} products updated in background.`,
-  });
+  return NextResponse.json(
+    {
+      error: 'moved-to-local',
+      message:
+        'Category backfill runs on the local master PC only (massSync.js pipeline → NOTIFY → realtime-d1-watcher → D1).',
+    },
+    { status: 501 },
+  );
 }

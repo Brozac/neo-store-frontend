@@ -1,8 +1,9 @@
-// POST /api/admin/add-review — Phase I · phasef_review_add (reuse ذكي — GRANT واجد)
+// POST /api/admin/add-review — Phase II · D1 (reviews)
 // ريفيو موثّق من اللوحة — verified=true (نفس سلوك الباك القديم)
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn, statusFor } from '@/lib/admin-db';
+import { withDb, statusFor } from '@/lib/admin-db';
+import { adminAddReview } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,9 +23,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'bad_rating' }, { status: 400 });
   }
 
-  const r = await withDb((sql) =>
-    callFn(sql, 'phasef_review_add', [productId, author, null, rating, content, null, null, true]),
-  );
+  const r = await withDb((db) => adminAddReview(db, productId, author, rating, content));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error }, { status: statusFor(r) });

@@ -1,8 +1,9 @@
-// GET /api/orders/track/[identifier]?email= — Phase F (مرآة الأصلي v1.1)
-// الإيميل إجباري دائماً + email match (IDOR مقفول) — نفس SAFE_COLUMNS
+// GET /api/orders/track/[identifier]?email= — Phase II (مرآة الأصلي v1.1 — D1)
+// الإيميل إجباري دائماً + email match (IDOR مقفول) — أعمدة آمنة فقط
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
+import { d1All } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,14 +23,21 @@ export async function GET(
         { status: 400 },
       );
     }
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
-    const rows = await sql.unsafe('SELECT phasef_track_order($1,$2) AS r', [
-      identifier,
-      email.trim().toLowerCase(),
-    ]);
-    const list = rows[0]?.r as unknown[] | null;
-    if (!list || list.length === 0) {
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+
+    const cleanId = String(identifier).trim().slice(0, 60);
+    // identifier = رقم الطلب ولا order_number — الإيميل إجباري (IDOR مقفول)
+    const list = await d1All(
+      db,
+      `SELECT id, order_number, status, payment_method, currency, total AS total_amount,
+              tracking_number, cj_order_number, created_at, updated_at
+         FROM orders
+        WHERE (CAST(id AS TEXT) = ? OR order_number = ?)
+          AND lower(customer_email) = ?`,
+      [cleanId, cleanId, email.trim().toLowerCase()],
+    );
+    if (list.length === 0) {
       return NextResponse.json(
         { error: 'No orders found matching this Order ID and Email combination.' },
         { status: 404 },

@@ -1,29 +1,19 @@
-// utils/adminApi.ts — Phase I: جدول توجيه (routing table)
+// utils/adminApi.ts — Phase II: same-origin كامل
 // ═══════════════════════════════════════════════════════════════════════
-// الافتراضي: same-origin (/api/... على laclarc.com) — الجار Next + دوال phasei_*
-// RPC_PREFIXES: الباقية على rpc.laclarc.com (Express) — اللي مازال ما انتقلش:
-//   · /admin/settings (GET + PUT subkeys — كوكيز rpc)
-//   · /admin/system-events (SELECT system_events)
-//   · /admin/webhook (register/subscribe — مفاتيح CJ عند rpc)
-// كوكي الجلسة: admin_token (rpc) + admin_token_next (Next) — جوج كوكيز وضوح
-// الفصل، كلاهما Domain=.laclarc.com — كيتصيفطو أوتوماتيكياً مع withCredentials.
+// التحجير 2026-12-01: rpc.laclarc.com خرج من المعمارية الإدارية — كل
+// الـ endpoints الإدارية على laclarc.com نفسه (/api/...):
+//   · settings + system-events + webhook → D1/CJ مباشرة من الـ Worker
+//   · session: admin_token_next (HS256/JWT_SECRET — تحقق محلي بلا شبكة)
 // ═══════════════════════════════════════════════════════════════════════
 import axios from 'axios';
 
-const rpcBase = (process.env.NEXT_PUBLIC_API_URL || 'https://rpc.laclarc.com').replace(/\/+$/, '');
-
-const RPC_PREFIXES = ['/admin/settings', '/admin/system-events', '/admin/webhook'];
-
 function resolveUrl(url: string): string {
-  if (RPC_PREFIXES.some((p) => url === p || url.startsWith(`${p}?`) || url.startsWith(`${p}/`))) {
-    return `${rpcBase}/api${url}`;
-  }
   return `/api${url}`;
 }
 
 const adminApi = axios.create({
   timeout: 60000,
-  withCredentials: true, // ضروري لإرسال واستقبال كوكيز الجلسة (admin_token + admin_token_next)
+  withCredentials: true, // ضروري لإرسال واستقبال كوكي admin_token_next
 });
 
 // توجيه كل طلب — before: config.url كان relative، بعد: كامل

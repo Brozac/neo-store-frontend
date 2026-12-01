@@ -1,29 +1,30 @@
-// POST /api/admin/login — Phase I: دخول same-origin مزدوج الكوكي
+// POST /api/admin/login — Phase II: دخول محلي 100% (بلا شبكة)
 // ═══════════════════════════════════════════════════════════════════════
-// · التحقق من الاعتمادات كيبقى عند rpc (المصدر الرسمي — لم نلمسه)
-// · الرد كيضبط جوج كوكيز:
-//     admin_token       ← من Set-Cookie تاع rpc (للـ endpoints الباقية على rpc)
-//     admin_token_next  ← موقّع HS256/JWT_SECRET — للجار same-origin (بلا شبكة)
+// التحجير 2026-12-01: rpc/Render خرجو من المعمارية — التحقق من الاعتمادات
+// كيتدار هنا: ADMIN_EMAIL/ADMIN_PASSWORD (secrets على الـ Worker) بمقارنة
+// ثابتة الزمن (timingSafeEqual على sha256 — بلا leak تاع الطول/المحتوى).
+// الكوكي: admin_token_next موقّع HS256/JWT_SECRET — الجار same-origin كامل.
+// الكوكي القديم admin_token (عهد rpc) كيتصفى نهائياً (Max-Age=0).
 // ═══════════════════════════════════════════════════════════════════════
 import { NextResponse } from 'next/server';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { pbOriginOk } from '@/lib/pb/pb-user';
 import { pbSignUserJwt, getPbJwtSecret } from '@/lib/pb/pb-jwt';
+import { pbVar, getPbRuntime } from '@/lib/pb/pb-env';
 import { ADMIN_COOKIE, ADMIN_TTL_SECONDS } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
 const AUTH_LIMIT = { max: 10, windowMs: 15 * 60 * 1000 };
 
-function rpcBase(): string {
-  // 🩹 Phase I hotfix — ADR loop-guard (حادثة Phase F موثقة فـ backend-server.ts):
-  // NEXT_PUBLIC_API_URL = https://api.laclarc.com = نفس الـ worker → fetch لراسو
-  // = حلقة → limiter داخلي → 429/502. rpc صريح دايماً من السيرفر.
-  return (process.env.RPC_INTERNAL_URL || 'https://rpc.laclarc.com').replace(/\/+$/, '');
+function cookieAttrs(maxAge: number, expire = false): string {
+  return `Max-Age=${expire ? 0 : maxAge}; Path=/; Domain=.laclarc.com; HttpOnly; Secure; SameSite=Lax`;
 }
 
-function cookieAttrs(maxAge: number): string {
-  return `Max-Age=${maxAge}; Path=/; Domain=.laclarc.com; HttpOnly; Secure; SameSite=Lax`;
+/** digest sha256 — المقارنة على الـ bytes (آمنة على الطول والمحتوى) */
+async function safeDigestHex(s: string): Promise<Uint8Array> {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return new Uint8Array(buf);
 }
 
 export async function POST(request: Request) {
@@ -38,47 +39,37 @@ export async function POST(request: Request) {
   }
 
   const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-  const email = String(body.email ?? '').trim();
+  const email = String(body.email ?? '').trim().toLowerCase();
   const password = String(body.password ?? '');
   if (!email || !password) {
     return NextResponse.json({ message: 'Invalid credentials' }, { status: 401 });
   }
 
-  // ─── 1. التحقق من rpc (المصدر الرسمي للاعتمادات) ───
-  let rpcCookieValue = '';
-  let rpcMessage = 'Server error';
-  let rpcStatus = 502;
-  try {
-    const up = await fetch(`${rpcBase()}/api/admin/login`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Origin: 'https://laclarc.com',
-        'User-Agent': 'Mozilla/5.0 (laclarc-next-admin)',
-      },
-      body: JSON.stringify({ email, password }),
-      signal: AbortSignal.timeout(25000),
-    });
-    rpcStatus = up.status;
-    const j = (await up.json().catch(() => ({}))) as { message?: string };
-    rpcMessage = j.message || rpcMessage;
-    const setCookie = up.headers.get('set-cookie') || '';
-    if (up.ok && setCookie.includes('admin_token=')) {
-      rpcCookieValue = setCookie.split('admin_token=')[1].split(';')[0].trim();
-    }
-  } catch {
-    rpcStatus = 502;
-    rpcMessage = 'Backend unreachable';
+  const { env } = await getPbRuntime();
+  const adminEmail = pbVar(env, 'ADMIN_EMAIL');
+  const adminPassword = pbVar(env, 'ADMIN_PASSWORD');
+  if (!adminEmail || !adminPassword) {
+    // بلا secrets — الدخول موقوف (نفس الجرس: 500 بوضوح للمالك)
+    console.error('[admin-login] ADMIN_EMAIL/ADMIN_PASSWORD secrets missing on worker');
+    return NextResponse.json({ message: 'Server error' }, { status: 500 });
   }
 
-  if (rpcStatus !== 200 || !rpcCookieValue) {
-    return NextResponse.json(
-      { message: rpcStatus === 401 || rpcStatus === 403 ? 'Invalid credentials' : rpcMessage },
-      { status: rpcStatus === 401 || rpcStatus === 403 ? 401 : 502 },
-    );
+  const [emailOk, passOk] = await Promise.all([
+    safeDigestHex(email),
+    safeDigestHex(password),
+  ]);
+  const [refEmail, refPass] = await Promise.all([
+    safeDigestHex(adminEmail.trim().toLowerCase()),
+    safeDigestHex(adminPassword),
+  ]);
+  const emailMatch = timingSafeEqualBytes(emailOk, refEmail);
+  const passMatch = timingSafeEqualBytes(passOk, refPass);
+
+  if (!emailMatch || !passMatch) {
+    return NextResponse.json({ message: 'Invalid credentials' }, { status: 401 });
   }
 
-  // ─── 2. الكوكي المحلي (التحقق same-origin بلا شبكة) ───
+  // ─── الكوكي المحلي (التحقق same-origin بلا شبكة) ───
   const secret = await getPbJwtSecret();
   if (!secret) {
     return NextResponse.json({ message: 'Server error' }, { status: 500 });
@@ -86,13 +77,18 @@ export async function POST(request: Request) {
   const nextToken = await pbSignUserJwt({ role: 'admin' } as never, secret, ADMIN_TTL_SECONDS);
 
   const res = NextResponse.json({ message: 'Logged in successfully' }, { status: 200 });
-  res.headers.append(
-    'Set-Cookie',
-    `admin_token=${rpcCookieValue}; ${cookieAttrs(ADMIN_TTL_SECONDS)}`,
-  );
+  // تصفية الكوكي القديم (عهد rpc) — ما عاد عندو معنى
+  res.headers.append('Set-Cookie', `admin_token=; ${cookieAttrs(0, true)}`);
   res.headers.append(
     'Set-Cookie',
     `${ADMIN_COOKIE}=${encodeURIComponent(nextToken)}; ${cookieAttrs(ADMIN_TTL_SECONDS)}`,
   );
   return res;
+}
+
+function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
 }

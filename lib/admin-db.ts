@@ -1,39 +1,26 @@
-// lib/admin-db.ts — Phase I: نداءات الدوال المضيقة phasei_* / phasef_* عبر laclarc_rw
+// lib/admin-db.ts — Phase II: لوحة الإدارة على D1 (env.DB — laclarc-catalog)
 // ═══════════════════════════════════════════════════════════════════════
-// · كل كتابة = دالة SECURITY DEFINER (REVOKE FROM PUBLIC · GRANT laclarc_rw فقط)
-// · ما كاينش SQL حر من الـ body — غير parameters
-// · الإغلاق بنفس نمط phasec-db المثبت حياً (finally + end 5s)
+// التحجير المعماري 2026-12-01: Supabase/Hyperdrive/Render خارجوا نهائياً.
+// كل القراءة/الكتابة الإدارية كتدوز على D1 على الحافة (نفس binding DB تاع
+// الكاتالوگ — getD1). المنطق الإداري كامل في lib/admin-d1.ts (دوال أعمال
+// صريحة بـ SQL ديني ممنوع من الـ body) — هاد الملف غير الواجهة المشتركة.
 // ═══════════════════════════════════════════════════════════════════════
 import 'server-only';
-import { getRwSql, type RwSql } from './pb/pb-db';
+import { getD1, type D1DatabaseLike } from './d1';
 
-/** كل العمليات داخل وحدة واحدة — الاتصال يتفتح ويسد في نفس الطلب */
-export async function withDb<T>(fn: (sql: RwSql) => Promise<T>): Promise<T | null> {
-  const sql = await getRwSql();
-  if (!sql) return null;
+/** كل العمليات داخل وحدة واحدة — null = DB غير مربوط ولا فشل (→ 502 نظيف) */
+export async function withDb<T>(fn: (db: D1DatabaseLike) => Promise<T>): Promise<T | null> {
+  const db = await getD1();
+  if (!db) return null;
   try {
-    return await fn(sql);
-  } finally {
-    try {
-      await sql.end({ timeout: 5 });
-    } catch {
-      /* idle_timeout backstop — نفس نمط phasec-db الحي */
-    }
+    return await fn(db);
+  } catch (e) {
+    console.warn('[admin-db] query failed:', e instanceof Error ? e.message : e);
+    return null;
   }
 }
 
-/** نداء دالة مضيقة — يرجع jsonb الناتج (null على فشل DB) */
-export async function callFn(
-  sql: RwSql,
-  name: string,
-  params: unknown[],
-): Promise<Record<string, unknown> | null> {
-  const ph = params.map((_, i) => `$${i + 1}`).join(', ');
-  const rows = await sql.unsafe(`SELECT public.${name}(${ph}) AS r`, params);
-  return (rows[0]?.r ?? null) as Record<string, unknown> | null;
-}
-
-/** أخطاء الجرس الدلالية → كود HTTP (price_floor/duplicate → 400 · already_booked → 409 · not_found → 404) */
+/** أخطاء الجرس الدلالية → كود HTTP (already_booked/bad_status → 409 · not_found → 404) */
 export function statusFor(r: Record<string, unknown> | null): number {
   const err = String((r as { error?: string })?.error ?? '');
   if (err === 'already_booked' || err === 'exchange_order' || err === 'bad_status') return 409;

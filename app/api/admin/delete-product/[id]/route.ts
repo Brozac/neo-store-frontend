@@ -1,8 +1,9 @@
-// DELETE /api/admin/delete-product/[id] — Phase I · phasei_hide_product
+// DELETE /api/admin/delete-product/[id] — Phase II · D1
 // إخفاء من المتجر (بلا DELETE فعلي — SELFHEAL pattern) — الرد {ok:true,id}
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn } from '@/lib/admin-db';
+import { withDb } from '@/lib/admin-db';
+import { adminHideProduct } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,7 +20,7 @@ export async function DELETE(
     return NextResponse.json({ error: 'bad_id' }, { status: 400 });
   }
 
-  const r = await withDb((sql) => callFn(sql, 'phasei_hide_product', [pid]));
+  const r = await withDb((db) => adminHideProduct(db, pid));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error }, { status: 400 });

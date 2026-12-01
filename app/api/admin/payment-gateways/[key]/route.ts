@@ -1,8 +1,9 @@
-// PATCH /api/admin/payment-gateways/[key] — Phase I · phasei_gateway_toggle
+// PATCH /api/admin/payment-gateways/[key] — Phase II · D1
 // {enabled: boolean} إجباري — 400 آخر بوابة مفعلة (last_enabled_gateway)
 import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
-import { withDb, callFn } from '@/lib/admin-db';
+import { withDb } from '@/lib/admin-db';
+import { adminGatewayToggle } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,9 +24,7 @@ export async function PATCH(
     return NextResponse.json({ error: 'enabled must be a boolean.' }, { status: 400 });
   }
 
-  const r = await withDb((sql) =>
-    callFn(sql, 'phasei_gateway_toggle', [cleanKey, body.enabled as boolean]),
-  );
+  const r = await withDb((db) => adminGatewayToggle(db, cleanKey, body.enabled as boolean));
   if (r === null) return NextResponse.json({ error: 'DB unavailable' }, { status: 502 });
   if (r.ok === false) {
     return NextResponse.json({ error: r.error }, { status: 400 });
