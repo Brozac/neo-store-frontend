@@ -148,11 +148,14 @@ export async function POST(request: Request) {
     }
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const rand = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
-    const key = `receipts/${stamp}-${rand}.${ext}`;
+    // اسم الملف بلا بادئة — الرابط العام هو /receipts/<file> والمسار كيزيد "receipts/" وحدو
+    // (كان مكرر: /receipts/receipts/... → 404 واللوحة ما تشوفش الإيصال)
+    const fileName = `${stamp}-${rand}.${ext}`;
+    const key = `receipts/${fileName}`;
     const body = await (receipt as File).arrayBuffer();
     await bucket.put(key, new Uint8Array(body), { httpMetadata: { contentType: mime } });
     const frontendUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://laclarc.com';
-    const receiptUrl = `${frontendUrl}/receipts/${key}`;
+    const receiptUrl = `${frontendUrl}/receipts/${fileName}`;
 
     // ─── الطلب في DB بالرابط النهائي ───
     const user = await pbRequireUser(request);
