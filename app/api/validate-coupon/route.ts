@@ -1,11 +1,11 @@
-// POST /api/validate-coupon — Phase B (proxy → fallback: نفس couponHelper)
+// POST /api/validate-coupon — Phase II (proxy → fallback: نفس couponHelper على D1)
 // 400 invalid request · 404 invalid/expired · 200 {discount,newTotal,message}
 // الحجز الذري (used_count) نفس الباك — fail-closed دايماً.
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
-import { getRwSql } from '@/lib/pb/pb-db';
-import { pbApplyCouponToTotal } from '@/lib/pb/pb-secure-checkout';
+import { getD1 } from '@/lib/d1';
 import { pbRateLimit, pbClientIp, PB_LIMITS, PB_LIMIT_MESSAGES } from '@/lib/pb/pb-limiter';
+import { d1ApplyCouponToTotal } from '@/lib/d1-checkout';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,11 +13,11 @@ export async function POST(request: Request) {
   // البودي مرة وحدة — stream كيتستهلك
   const rawBody = await request.text().catch(() => '');
 
-  // 1) proxy
+  // 1) proxy — معطّل افتراضياً (عقد محفوظ)
   const proxied = await pbProxy(request, '/api/validate-coupon', rawBody);
   if (proxied) return proxied;
 
-  // 2) fallback أصلي
+  // 2) fallback — D1 على الحافة
   try {
     if (!pbRateLimit(`coupon:${pbClientIp(request)}`, PB_LIMITS.coupon.max, PB_LIMITS.coupon.windowMs)) {
       return NextResponse.json({ error: PB_LIMIT_MESSAGES.coupon }, { status: 429 });
@@ -30,10 +30,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid coupon request' }, { status: 400 });
     }
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
-    const { applied, discount, total } = await pbApplyCouponToTotal(sql, code, cartTotal);
+    const { applied, discount, total } = await d1ApplyCouponToTotal(db, code, cartTotal);
     if (!applied) {
       return NextResponse.json({ error: 'Invalid or expired coupon code.' }, { status: 404 });
     }

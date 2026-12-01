@@ -1,35 +1,36 @@
-// GET /api/payment/gateways — Phase B (proxy → fallback: payment_gateways من DB)
+// GET /api/payment/gateways — Phase II (proxy → fallback: payment_gateways من D1)
 // نفس الباك: fail-closed — خطأ DB = { enabled: [] } (ماشي كل البوابات!)
+// الجدول حي في laclarc-catalog (admin route كيتأكد منه) — stripe/crypto/baridimob.
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1All } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
 let gwCache: { keys: string[]; expiry: number } | null = null;
 
 export async function GET(request: Request) {
-  // 1) proxy — Render حي = نفس السلوك حرفياً (BACKEND CLOSED — Phase G: معطل افتراضياً)
+  // 1) proxy — معطّل افتراضياً (PB_BACKEND_URL='' → null فوري — عقد محفوظ)
   const proxied = await pbProxy(request, '/api/payment/gateways');
   if (proxied) return proxied;
 
-  // 2) fallback أصلي — payment_gateways من Supabase (laclarc_rw SELECT)
+  // 2) fallback — payment_gateways من D1 (الحافة)
   try {
     const now = Date.now();
     if (gwCache && now < gwCache.expiry) {
       return NextResponse.json({ enabled: gwCache.keys });
     }
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ enabled: [] });
-    const rows = await sql.unsafe(
+    const db = await getD1();
+    if (!db) return NextResponse.json({ enabled: [] });
+    const rows = await d1All(
+      db,
       'SELECT gateway_key, enabled FROM payment_gateways ORDER BY id ASC',
     );
     // 🔧 ops-fix (2026-11-24): البوابات اللي الـ Worker كيخدمها نيشان كاملة —
     //   stripe    → /api/create-checkout-session + /api/payment/verify-session (JIT)
     //   crypto    → /api/payment/crypto (فاتورة NowPayments أصلية + callback + verify)
-    //   baridimob → /api/payment/manual (إيصال BaridiMob/CCP → R2 receipts + manual_orders)
-    // كان قديماً Set(['stripe']) فقط — crypto كان مخفي وmanual كان 501 من الcatch-all
-    // رغم أن الroutes الأصلية موجودة — سبب: "الـ gateways الظاهرة فاللوحة لا تظهر فcheckout".
+    //   baridimob → /api/payment/manual (إيصال BaridiMob/CCP → manual_orders)
     const WORKER_SERVED = new Set(['stripe', 'crypto', 'baridimob']);
     const keys = rows
       .filter((r) => r.enabled)
