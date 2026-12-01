@@ -119,15 +119,16 @@ export async function syncOneProductFromCj(
   const newStock = computeStock(p.variants, currentStock);
 
   // الكتابة الذرية المشروطة — القيم لم تتحرك = صفر كتابة = صفر dead tuples
+  // SQLite: IS DISTINCT FROM مدعوم؛ الصيغة هنا IS NOT (null-safe) + تكرار البارامات
   const upd = await sql.unsafe(
     `UPDATE products
      SET price = $1, original_price = $2, stock_status = $3, updated_at = now()
      WHERE id = $4
-       AND (price IS DISTINCT FROM $1
-            OR original_price IS DISTINCT FROM $2
-            OR stock_status IS DISTINCT FROM $3)
+       AND (price IS NOT $1
+            OR original_price IS NOT $2
+            OR stock_status IS NOT $3)
      RETURNING id`,
-    [newPrice, newOriginal, newStock, id],
+    [newPrice, newOriginal, newStock, id, newPrice, newOriginal, newStock],
   );
   return upd.length > 0;
 }

@@ -15,8 +15,9 @@
 //   6) الأصناف → phasef_crypto_item_add (عام — نفس order_items)
 //   الرد: { success: true, orderNumber } — نفس العقد القديم
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
-import { pbPrepareSecureItems, pbApplyCouponToTotal } from '@/lib/pb/pb-secure-checkout';
+import { getD1 } from '@/lib/d1';
+import { d1PrepareSecureItems, d1ApplyCouponToTotal } from '@/lib/d1-checkout';
+import { d1Run } from '@/lib/admin-d1';
 import { pbRequireUser, pbSecret, pbOriginOk } from '@/lib/pb/pb-user';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { getPbRuntime } from '@/lib/pb/pb-env';
@@ -43,9 +44,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Too many submission attempts. Please try again shortly.' }, { status: 429 });
   }
   try {
-    const sql = await getRwSql();
-    if (!sql) {
-      console.warn('[pb-manual] no RW sql');
+    const db = await getD1();
+    if (!db) {
+      console.warn('[pb-manual] no D1');
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
 
@@ -128,8 +129,8 @@ export async function POST(request: Request) {
     }
 
     // ─── الحقيقة من السيرفر (منع العبث بالأسعار) ───
-    const { secureItems, serverTotal } = await pbPrepareSecureItems(sql, items);
-    const { total: chargeTotalUsd } = await pbApplyCouponToTotal(sql, couponCode, serverTotal);
+    const { secureItems, serverTotal } = await d1PrepareSecureItems(db, items);
+    const { total: chargeTotalUsd } = await d1ApplyCouponToTotal(db, couponCode, serverTotal);
     if (!Number.isFinite(chargeTotalUsd) || chargeTotalUsd <= 0) {
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
@@ -155,37 +156,54 @@ export async function POST(request: Request) {
 
     // ─── الطلب في DB بالرابط النهائي ───
     const user = await pbRequireUser(request);
-    const orderRows = await sql.unsafe(
-      'SELECT phasei_manual_order_create($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS r',
-      [
+    // (كان phasei_manual_order_create) — status='manual' · payment_method='BaridiMob'
+    // declared_amount بالدينار (server-side) · receipt_url رابط R2 النهائي · items JSON
+    // manual_since=now — sweeper كيحيد >48h (كل час)
+    const insRes = (await db
+      .prepare(
+        `INSERT INTO orders
+           (customer_name, customer_email, customer_phone, shipping_address, total,
+            declared_amount, status, payment_method, currency, items, user_id, receipt_url,
+            manual_since, utm_source, utm_medium, utm_campaign, click_id,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'manual', 'BaridiMob', 'DZD', ?, ?, ?,
+                 datetime('now'), ?, ?, ?, ?, datetime('now'), datetime('now'))
+         RETURNING id`,
+      )
+      .bind(
         customerName || 'Pending BaridiMob',
-        customerPhone,
         customerEmail,
+        customerPhone,
         addressJson,
+        chargeTotalUsd,
         declaredDzd,
+        JSON.stringify(
+          secureItems.map((it) => ({
+            id: it.id,
+            title: it.title,
+            image_url: it.image_url,
+            price: it.price,
+            quantity: it.quantity,
+            vid: typeof it.vid === 'string' ? it.vid : null,
+          })),
+        ),
         user ? user.id : null,
         receiptUrl,
-        utm.source, utm.medium, utm.campaign, utm.clickId,
-      ],
-    );
-    const ord = orderRows[0]?.r as { ok?: boolean; id?: number; orderNumber?: string | null } | undefined;
-    if (!ord || ord.ok !== true || !ord.id) {
-      console.warn('[pb-manual] order create failed:', JSON.stringify(ord || {}));
+        utm.source,
+        utm.medium,
+        utm.campaign,
+        utm.clickId,
+      )
+      .all<{ id: number }>()) as { results?: Array<{ id: number }> };
+    const orderId = insRes?.results?.[0]?.id;
+    if (!orderId) {
+      console.warn('[pb-manual] order create failed');
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
+    const orderNumber = `LC-${new Date().getFullYear()}-${String(orderId).padStart(5, '0')}`;
+    await d1Run(db, 'UPDATE orders SET order_number = ? WHERE id = ?', [orderNumber, orderId]);
 
-    // ─── الأصناف (phasef_crypto_item_add عام — نفس order_items) ───
-    for (const item of secureItems) {
-      await sql.unsafe('SELECT phasef_crypto_item_add($1,$2,$3,$4,$5) AS r', [
-        ord.id,
-        item.id,
-        item.quantity,
-        item.price,
-        typeof item.vid === 'string' ? item.vid : '',
-      ]);
-    }
-
-    return NextResponse.json({ success: true, orderNumber: ord.orderNumber });
+    return NextResponse.json({ success: true, orderNumber });
   } catch (e) {
     console.warn('[pb-manual] failed:', e instanceof Error ? e.message : e);
     return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });

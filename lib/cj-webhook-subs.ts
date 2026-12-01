@@ -15,7 +15,8 @@
 //     منتجات جديدة هنا (التوسيع قرار منفصل حسب سقف مستوى الحساب)
 // ═══════════════════════════════════════════════════════════════════════
 import { cjFetch } from './cf-cj';
-import { openRwSql, logSystemEvent } from './cron-db';
+import { openRwSql, logSystemEvent, d1CronSql } from './cron-db';
+import { getD1 } from './d1';
 
 /** متجر الـ API (B512) — معرّف مش سرّ؛ قابل للـ override عبر CJ_SHOP_ID */
 const CJ_SHOP_ID_FALLBACK = '2607302219413525200';
@@ -87,6 +88,9 @@ export async function renewCjWebhookSubscriptions(
   let sql: Awaited<ReturnType<typeof openRwSql>> = null;
   if (env) {
     try { sql = await openRwSql(env); } catch { sql = null; }
+  } else {
+    // مسار fetch (admin route) — D1 عبر getCloudflareContext
+    try { const db = await getD1(); if (db) sql = d1CronSql(db); } catch { sql = null; }
   }
 
   try {

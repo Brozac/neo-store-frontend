@@ -3,8 +3,9 @@
 // العنوان من الـ form (v2) ولا 'Pending' (Address Guard كيكفل ما بعد الدفع)
 // الرد: {url: invoice_url, orderNumber} — نفس العقد
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
-import { pbPrepareSecureItems, pbApplyCouponToTotal } from '@/lib/pb/pb-secure-checkout';
+import { getD1 } from '@/lib/d1';
+import { d1PrepareSecureItems, d1ApplyCouponToTotal } from '@/lib/d1-checkout';
+import { d1Run, d1First } from '@/lib/admin-d1';
 import { pbRequireUser, pbSecret } from '@/lib/pb/pb-user';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 
@@ -53,12 +54,12 @@ export async function POST(request: Request) {
     }
     const hasCustomerDetails = Boolean(customerEmail && customerAddress);
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
 
-    const { secureItems, serverTotal } = await pbPrepareSecureItems(sql, body.items);
-    const { total: chargeTotal } = await pbApplyCouponToTotal(
-      sql,
+    const { secureItems, serverTotal } = await d1PrepareSecureItems(db, body.items);
+    const { total: chargeTotal } = await d1ApplyCouponToTotal(
+      db,
       typeof body.couponCode === 'string' ? body.couponCode : undefined,
       serverTotal,
     );
@@ -75,36 +76,48 @@ export async function POST(request: Request) {
         })
       : 'Pending';
 
-    const orderRows = await sql.unsafe(
-      'SELECT phasef_crypto_order_create($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) AS r',
-      [
+    // (كان phasef_crypto_order_create) — INSERT مباشر: status='pending' · method='Crypto'
+    // order_number = LC-YYYY-NNNNN من id (نفس ترقيم اللقطة) · items JSON (نمط d1-checkout)
+    const insRes = (await db
+      .prepare(
+        `INSERT INTO orders
+           (customer_name, customer_email, customer_phone, shipping_address, total,
+            status, payment_method, currency, items, user_id,
+            utm_source, utm_medium, utm_campaign, click_id,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', 'Crypto', 'USD', ?, ?,
+                 ?, ?, ?, ?, datetime('now'), datetime('now'))
+         RETURNING id`,
+      )
+      .bind(
         hasCustomerDetails ? String(customerName || '').trim() : 'Pending Crypto',
         String(customerPhone || '').trim(),
         hasCustomerDetails ? customerEmail.trim().toLowerCase() : '',
         fullAddress,
         chargeTotal,
+        JSON.stringify(
+          secureItems.map((it) => ({
+            id: it.id,
+            title: it.title,
+            image_url: it.image_url,
+            price: it.price,
+            quantity: it.quantity,
+            vid: typeof it.vid === 'string' ? it.vid : null,
+          })),
+        ),
         user ? user.id : null,
         utm.source,
         utm.medium,
         utm.campaign,
         utm.clickId,
-      ],
-    );
-    const ord = orderRows[0]?.r as { ok?: boolean; id?: number; orderNumber?: string | null } | undefined;
-    if (!ord || ord.ok !== true || !ord.id) {
+      )
+      .all<{ id: number }>()) as { results?: Array<{ id: number }> };
+    const orderId = insRes?.results?.[0]?.id;
+    if (!orderId) {
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
-    const orderId = ord.id;
-
-    for (const item of secureItems) {
-      await sql.unsafe('SELECT phasef_crypto_item_add($1,$2,$3,$4,$5) AS r', [
-        orderId,
-        item.id,
-        item.quantity,
-        item.price,
-        typeof item.vid === 'string' ? item.vid : '',
-      ]);
-    }
+    const orderNumber = `LC-${new Date().getFullYear()}-${String(orderId).padStart(5, '0')}`;
+    await d1Run(db, 'UPDATE orders SET order_number = ? WHERE id = ?', [orderNumber, orderId]);
 
     const frontendUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://laclarc.com';
     const npRes = await fetch('https://api.nowpayments.io/v1/invoice', {
@@ -114,7 +127,7 @@ export async function POST(request: Request) {
         price_amount: chargeTotal,
         price_currency: 'usd',
         order_id: orderId.toString(),
-        order_description: `Laclarc Order ${ord.orderNumber || '#' + orderId}`,
+        order_description: `Laclarc Order ${orderNumber || '#' + orderId}`,
         ipn_callback_url: 'https://laclarc.com/api/payment/crypto/callback',
         success_url: `${frontendUrl}/success?method=crypto&order_id=${orderId}`,
         cancel_url: `${frontendUrl}/cart`,
@@ -129,9 +142,9 @@ export async function POST(request: Request) {
     }
     if (np.id) {
       // 📝 receipt_url يحمل NP invoice id (semantic reuse — آمن، موثق)
-      await sql.unsafe('SELECT phasef_crypto_set_receipt($1,$2) AS r', [orderId, np.id]);
+      await d1Run(db, 'UPDATE orders SET receipt_url = ? WHERE id = ?', [np.id, orderId]);
     }
-    return NextResponse.json({ url: np.invoice_url, orderNumber: ord.orderNumber });
+    return NextResponse.json({ url: np.invoice_url, orderNumber });
   } catch (e) {
     console.warn('[pb-crypto] failed:', e instanceof Error ? e.message : e);
     return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });

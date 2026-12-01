@@ -1,9 +1,10 @@
 // POST /api/register — نقل حرفي من الباك القديم (server.js /api/register · authLimiter)
 // 400 'All fields are required' · 400 weak password · 400 'Email already registered'
 // · 201 {message} · 500 {message:'Server error'}
-// DB عبر SEC definer: phasef_user_by_email + phasef_user_register.
+// DB عبر D1 (env.DB laclarc-catalog) — جدول users مباشرة (Phase III — لا definer ولا RW_DATABASE_URL)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1UserByEmail, d1UserRegister } from '@/lib/d1-user';
 import { getPbJwtSecret, pbSignUserJwt } from '@/lib/pb/pb-jwt';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { sendEmail } from '@/lib/emails';
@@ -28,12 +29,6 @@ function frontendUrl(): string {
   return process.env.NEXT_PUBLIC_SITE_URL || process.env.FRONTEND_URL || 'https://laclarc.com';
 }
 
-interface RegisterResult {
-  ok?: boolean;
-  id?: number;
-  reason?: string;
-}
-
 export async function POST(request: Request) {
   try {
     if (!pbRateLimit(`auth:${pbClientIp(request)}`, AUTH_LIMIT.max, AUTH_LIMIT.windowMs)) {
@@ -52,13 +47,12 @@ export async function POST(request: Request) {
 
     const secret = await getPbJwtSecret();
     if (!secret) return NextResponse.json({ message: 'Server error' }, { status: 500 });
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ message: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ message: 'Server error' }, { status: 500 });
 
-    // dup check (كان SELECT id FROM users WHERE email = $1)
-    const dupRows = await sql.unsafe('SELECT phasef_user_by_email($1) AS r', [cleanEmail]);
-    const dup = (dupRows[0]?.r ?? null) as { found?: boolean } | null;
-    if (dup?.found) {
+    // dup check — SQL مباشر على users
+    const dupUser = await d1UserByEmail(db, cleanEmail);
+    if (dupUser) {
       return NextResponse.json({ message: 'Email already registered' }, { status: 400 });
     }
 
@@ -66,13 +60,13 @@ export async function POST(request: Request) {
     const salt = await genSalt(10);
     const passwordHash = await hash(String(password), salt);
 
-    // SEC definer — provider NULL (register الكلاسيكي بلا social)
-    const regRows = await sql.unsafe('SELECT phasef_user_register($1, $2, $3, NULL) AS r', [
-      String(name),
-      cleanEmail,
+    // D1 — provider NULL (register الكلاسيكي بلا social) · dup سباق متوازي محمي بـ ON CONFLICT
+    const reg = await d1UserRegister(db, {
+      name: String(name),
+      email: cleanEmail,
       passwordHash,
-    ]);
-    const reg = (regRows[0]?.r ?? null) as RegisterResult | null;
+      provider: null,
+    });
     if (!reg?.ok || reg.id == null) {
       if (reg?.reason === 'dup') {
         return NextResponse.json({ message: 'Email already registered' }, { status: 400 });

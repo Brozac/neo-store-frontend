@@ -24,7 +24,15 @@ import { pbClientIp, pbRateLimit } from '@/lib/pb/pb-limiter';
 import { pbCsrfOk, pbExtractToken } from '@/lib/pb/pb-secure-checkout';
 import { getPbJwtSecret, pbVerifyJwt, type PbJwtPayload } from '@/lib/pb/pb-jwt';
 import { getPbRuntime, pbVar } from '@/lib/pb/pb-env';
-import type { RwSql } from '@/lib/pb/pb-db';
+import type { D1DatabaseLike } from '@/lib/d1';
+import { d1First } from '@/lib/admin-d1';
+import {
+  waChallengePut,
+  waChallengeTake,
+  waChallengeRestore,
+  waAudit,
+  waUserEmailName,
+} from '@/lib/d1-webauthn';
 
 // ─── RP config — ثوابت من env مع defaults آمنة (نفس الباك) ───────────────
 export interface PbRpConfig {
@@ -118,7 +126,7 @@ export function pbPasskeyUserId(user: PbJwtPayload): number {
   return Number(user.id);
 }
 
-// ─── طبقة الداتا — phasef_webauthn_* SECURITY DEFINER حصراً ────────────────
+// ─── طبقة الداتا — D1 حصراً (lib/d1-webauthn.ts — تعويض phasef_webauthn_*) ──
 export interface PbChallengeRow {
   id: string;
   challenge: string;
@@ -128,69 +136,58 @@ export interface PbChallengeRow {
   conditional: boolean;
 }
 
-/** صف واحد من دوال phasef_* — postgres.js كيرجع jsonb كـ object مفكوك أصلاً */
+/** صف واحد عبر D1 (كان phasef_row jsonb) */
 export async function pbPhasefRow<T>(
-  sql: RwSql,
+  db: D1DatabaseLike,
   query: string,
   params: unknown[],
 ): Promise<T | null> {
-  const rows = await sql.unsafe(query, params);
-  return ((rows[0]?.r ?? null) as T | null);
+  return (await d1First(db, query, params)) as T | null;
 }
 
 /**
- * تخزين الchallenge (type registration|authentication) — الدالة كتنظّف المنتهية
- * أصلاً (نفس pruneExpiredChallenges تاع الباك) + ON CONFLICT (challenge) DO NOTHING.
+ * تخزين الchallenge (type registration|authentication) — تنظيف المنتهية أصلاً
+ * (نفس pruneExpiredChallenges تاع الباك) + ON CONFLICT (challenge) DO NOTHING.
  */
 export async function pbChallengePut(
-  sql: RwSql,
+  db: D1DatabaseLike,
   a: { challenge: string; type: 'registration' | 'authentication'; userId: number | null; uv: string; conditional: boolean },
 ): Promise<boolean> {
-  const r = await pbPhasefRow<{ ok: boolean }>(
-    sql,
-    'SELECT phasef_webauthn_challenge_put($1, $2, $3, $4, $5, $6) AS r',
-    [crypto.randomUUID(), a.challenge, a.type, a.userId, a.uv, a.conditional],
-  );
+  const r = await waChallengePut(db, a);
   return r?.ok === true;
 }
 
-/** استهلاك ذري للchallenge: DELETE...RETURNING داخل الدالة = استعمال واحد مضمون */
+/** استهلاك ذري للchallenge: DELETE...RETURNING داخل SQLite = استعمال واحد مضمون */
 export async function pbChallengeTake(
-  sql: RwSql,
+  db: D1DatabaseLike,
   challenge: string,
   type: 'registration' | 'authentication',
 ): Promise<PbChallengeRow | null> {
-  return pbPhasefRow<PbChallengeRow>(
-    sql,
-    'SELECT phasef_webauthn_challenge_take($1, $2) AS r',
-    [challenge, type],
-  );
+  return waChallengeTake(db, challenge, type);
 }
 
 // 🩹 B-L12: الchallenge كيتستهلك قبل التحقق → فشل تحقق واحد يُجبر إعادة options.
 //   الإصلاح نفس الباك: نعاود نُدرج السجل عند فشل التحقق (الاستهلاك الذري عند
 //   النجاح كيمنع الـ replay). فشل الrestore ما كيوقّفش الرد (نفس السلوك القديم).
-export async function pbChallengeRestore(sql: RwSql, row: PbChallengeRow): Promise<void> {
+export async function pbChallengeRestore(db: D1DatabaseLike, row: PbChallengeRow): Promise<void> {
   try {
-    await sql.unsafe('SELECT phasef_webauthn_challenge_restore($1::jsonb) AS r', [JSON.stringify(row)]);
+    await waChallengeRestore(db, row);
   } catch (e) {
     pbWarn('challenge restore', e);
   }
 }
 
 // ─── audit — نظام الأحداث (نفس auditEvent تاع الباك: fire-and-forget) ─────
-// الباك كان كيدوز userId فخانة order_id — نفس العرف هنا عبر phasef_event.
+// الباك كان كيدوز userId فخانة order_id — نفس العرف هنا عبر system_events.
 export function pbPasskeyAudit(
-  sql: RwSql,
+  db: D1DatabaseLike,
   waitUntil: (p: Promise<unknown>) => void,
   type: 'PASSKEY_REGISTERED' | 'PASSKEY_LOGIN' | 'PASSKEY_DELETED',
   userId: number,
   details: Record<string, unknown>,
 ): void {
   waitUntil(
-    sql
-      .unsafe('SELECT phasef_event($1, $2, $3::jsonb, $4) AS r', [type, userId, JSON.stringify(details), 'info'])
-      .catch(() => {}),
+    waAudit(db, type, userId, details).catch(() => {}),
   );
 }
 
@@ -214,3 +211,11 @@ export type {
   VerifyAuthenticationResponseOpts,
   VerifyRegistrationResponseOpts,
 };
+
+// ─── phasef_webauthn_user_email_name — عبر D1 ─────────────────────────────
+export async function pbWebauthnUserEmailName(
+  db: D1DatabaseLike,
+  userId: number,
+): Promise<{ id: number; name: string | null; email: string | null } | null> {
+  return waUserEmailName(db, userId);
+}

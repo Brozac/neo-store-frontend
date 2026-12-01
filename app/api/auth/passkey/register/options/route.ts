@@ -4,7 +4,8 @@
 // · 429 rate limit (30/15m) · 404 user ماكاينش · 500 سيرفر
 import { NextResponse } from 'next/server';
 import { generateRegistrationOptions } from '@simplewebauthn/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { waCredList } from '@/lib/d1-webauthn';
 import {
   pbB64u,
   pbChallengePut,
@@ -12,7 +13,7 @@ import {
   pbPasskeyAuth,
   pbPasskeyLimitOptions,
   pbPasskeyUserId,
-  pbPhasefRow,
+  pbWebauthnUserEmailName,
   pbRpConfig,
   pbTransportsOf,
   pbWarn,
@@ -30,8 +31,8 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
     const body = await pbJsonBody(request);
     const userId = pbPasskeyUserId(auth.user);
@@ -39,19 +40,11 @@ export async function POST(request: Request) {
     const conditional = body.conditional === true;
 
     // الJWT ديال /api/login فيه id+name فقط — email كيجي من DB (وحسابات social كيحتاجوه)
-    const dbUser = await pbPhasefRow<{ id: number; name: string | null; email: string | null }>(
-      sql,
-      'SELECT phasef_webauthn_user_email_name($1) AS r',
-      [userId],
-    );
+    const dbUser = await pbWebauthnUserEmailName(db, userId);
     if (!dbUser) return NextResponse.json({ error: 'User not found.' }, { status: 404 });
 
-    // excludeCredentials — منع تسجيل نفس الpasskey مرتين (الدالة كترجع ASC على created_at)
-    const existing = await pbPhasefRow<Array<{ id: string; transports: unknown }>>(
-      sql,
-      'SELECT phasef_webauthn_cred_list($1) AS r',
-      [userId],
-    );
+    // excludeCredentials — منع تسجيل نفس الpasskey مرتين (ASC على created_at)
+    const existing = (await waCredList(db, userId)).map((c) => ({ id: c.id, transports: c.transports }));
 
     const { rpId, rpName } = await pbRpConfig();
 
@@ -80,7 +73,7 @@ export async function POST(request: Request) {
     });
 
     // الchallenge كيتحفظ مربوط بالمستخدم — الverify كيقرا الflags من الجدول ماشي من الclient
-    const put = await pbChallengePut(sql, {
+    const put = await pbChallengePut(db, {
       challenge: options.challenge,
       type: 'registration',
       userId,

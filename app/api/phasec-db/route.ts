@@ -1,18 +1,25 @@
-// app/api/phasec-db/route.ts — Phase C: جسر DB للـ Rust worker (laclarc-api)
-// ═══════════════════════════════════════════════════════════════════
-// المسار: Rust worker (rpc.laclarc.com) → هاد الجسر → Supabase عبر
-// postgres.js بدور laclarc_rw (نفس نمط Phase B المثبت حياً).
+// app/api/phasec-db/route.ts — Phase III: جسر DB للـ Rust worker (laclarc-api) على D1
+// ═══════════════════════════════════════════════════════════════════════
+// المسار: Rust worker (rpc.laclarc.com) → هاد الجسر → D1 laclarc-catalog مباشرة
+// (كان Supabase عبر postgres.js بدور laclarc_rw — عهد ميت؛ Phase III: env.DB حصراً).
 //
 // 🛡️ الأمان:
-//   - X-PhaseC-Key يجب أن يطابق env.PHASEC_BRIDGE_KEY (64-hex) وإلا 404 صامت
+//   - X-PhaseC-Key يجب أن يطابق env.PHASEC_BRIDGE_KEY وإلا 404 صامت
 //   - البيانات كلها معلّمة مسبقاً في الـ Rust worker — هنا تحقق ثانٍ (defense in depth)
-//   - كل عمليات الكتابة عبر دوال SECURITY DEFINER مضيقة (phasec_*) — ما كاينش SQL حرة
+//   - الكتابات: UPDATE/INSERT مضيقين بـ WHERE صريحين + قيود طول/regex — بلا SQL حرة
 //   - بلا مفتاح في البيئة → المسار كامل inert (404) — deployment آمن قبل التسريبات
 //
-// ⚠️ ما كاينش DELETE/INSERT/UPDATE حرة هنا — غير SELECT مباشر على
-//    system_events/store_settings/orders + استدعاء الدوال المضيقة.
+// ⚠️ دلالة الدوال الميتة (phasec_*/phasef_*) أعيد بناؤها من:
+//   · عقود الطلب/الرد المحفوظة هنا حرفياً
+//   · سلاسل laclarc-api المترجم (الرموز: already_picked · stale_option · invalid_link
+//     · dup · dup-alive · advance · claimed · awaiting_exchange · invited_at)
+//   · سكيمة اللقطة download/supa_backup/20261201_0407 (أعمدة orders كاملة)
+// الفروق SQLite الموثقة: jsonb → TEXT JSON · now() → datetime('now')
+//   · gen_random_uuid() → crypto.randomUUID() · ANY($1::text[]) → IN (?, ?, ?)
+// ═══════════════════════════════════════════════════════════════════════
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1Run, d1First, d1All } from '@/lib/admin-d1';
 import { sendEmail } from '@/lib/emails';
 import { orderConfirmation, orderSubject, reviewInvite, type OrderEmailItem } from '@/lib/email-templates';
 
@@ -28,6 +35,18 @@ interface BridgeBody {
 function bad(status: number, msg: string) {
   return NextResponse.json({ ok: false, error: msg }, { status });
 }
+
+/** حالة الطلب كرقم ترتيبي — آلة حالات forward-only (ما كيرجعش للور) */
+const STATUS_RANK: Record<string, number> = {
+  pending: 0,
+  manual: 0,
+  paid: 1,
+  processing: 2,
+  shipped: 3,
+  delivered: 4,
+  completed: 5,
+  fulfilled: 5,
+};
 
 export async function POST(req: Request) {
   // ─── 1. الحارس: المفتاح المشترك ───
@@ -52,28 +71,30 @@ export async function POST(req: Request) {
     return bad(400, 'action required');
   }
 
-  const sql = await getRwSql();
-  if (!sql) {
+  const db = await getD1();
+  if (!db) {
     return bad(502, 'DB unavailable');
   }
 
   try {
     switch (action) {
-      // ─── قراءة خيارات exchange (SELECT مضيق — rw عنده SELECT على orders) ───
+      // ─── قراءة خيارات exchange (SELECT مضيق بـ token) ───
       case 'exchange_options': {
         const orderId = Number(params.orderId);
         const token = String(params.token || '');
         if (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000 || !UUID_RE.test(token)) {
           return NextResponse.json({ ok: true, row: null });
         }
-        const rows = await sql.unsafe(
-          'SELECT status, exchange_options, cj_order_number FROM orders WHERE id = $1 AND exchange_token = $2::uuid LIMIT 1',
+        const row = await d1First(
+          db,
+          'SELECT status, exchange_options, cj_order_number FROM orders WHERE id = ? AND exchange_token = ? LIMIT 1',
           [orderId, token],
         );
-        return NextResponse.json({ ok: true, row: rows[0] ?? null });
+        return NextResponse.json({ ok: true, row: row ?? null });
       }
 
-      // ─── المعاملة الذرية (دالة SECURITY DEFINER) ───
+      // ─── المعاملة الذرية: اختيار بديل من الزبون ───
+      // الرموز من سلاسل laclarc-api: invalid_link · already_picked · stale_option · ok
       case 'exchange_pick': {
         const orderId = Number(params.orderId);
         const token = String(params.token || '');
@@ -84,11 +105,50 @@ export async function POST(req: Request) {
         if (pick.length > 256) {
           return NextResponse.json({ ok: true, data: { r: { code: 'internal' } } });
         }
-        const rows = await sql.unsafe(
-          'SELECT public.phasec_exchange_pick($1, $2, $3) AS r',
-          [orderId, token, pick],
+        const row = await d1First(
+          db,
+          'SELECT status, exchange_options FROM orders WHERE id = ? AND exchange_token = ? LIMIT 1',
+          [orderId, token],
         );
-        return NextResponse.json({ ok: true, data: rows[0] ?? { r: { code: 'internal' } } });
+        if (!row) return NextResponse.json({ ok: true, data: { r: { code: 'invalid_link' } } });
+        const status = String(row.status ?? '');
+        if (status !== 'awaiting_exchange') {
+          return NextResponse.json({ ok: true, data: { r: { code: 'already_picked' } } });
+        }
+        // الخيار خاصو يكون فقائمة exchange_options — إلا لا: stale (قائمة قديمة)
+        let options: Array<Record<string, unknown>> = [];
+        try {
+          const parsed =
+            typeof row.exchange_options === 'string'
+              ? JSON.parse(row.exchange_options)
+              : row.exchange_options;
+          if (Array.isArray(parsed)) options = parsed;
+        } catch {
+          options = [];
+        }
+        const chosen = options.find((o) => String(o?.id ?? o?.variantId ?? '') === pick);
+        if (!chosen) {
+          return NextResponse.json({ ok: true, data: { r: { code: 'stale_option' } } });
+        }
+        await d1Run(
+          db,
+          "UPDATE orders SET status = 'processing', updated_at = datetime('now') WHERE id = ? AND exchange_token = ? AND status = 'awaiting_exchange'",
+          [orderId, token],
+        );
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          [
+            'EXCHANGE_PICKED',
+            orderId,
+            JSON.stringify({
+              chosen_id: pick,
+              chosen_title: String(chosen?.title ?? chosen?.productName ?? '').slice(0, 500),
+            }),
+            'info',
+          ],
+        );
+        return NextResponse.json({ ok: true, data: { r: { code: 'ok' } } });
       }
 
       // ─── الخلفية المؤجلة: تسجيل تأجيل الحجز (Phase D v2: سبب حقيقي) ───
@@ -101,24 +161,67 @@ export async function POST(req: Request) {
         if (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000) {
           return bad(400, 'bad orderId');
         }
-        await sql.unsafe(
-          'SELECT public.phasec_exchange_defer($1, $2, $3, $4, $5) AS r',
-          [orderId, chosenId, chosenTitle, reason, detail],
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          [
+            'EXCHANGE_DEFERRED',
+            orderId,
+            JSON.stringify({ chosen_id: chosenId, chosen_title: chosenTitle, reason, detail }),
+            'info',
+          ],
         );
         return NextResponse.json({ ok: true });
       }
 
-      // ─── Phase D: سياق حجز CJ (قراءة مضيقة عبر دالة SECURITY DEFINER) ───
+      // ─── Phase D: سياق حجز CJ (قراءة مضيقة) ───
       case 'cj_context': {
         const orderId = Number(params.orderId);
         if (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000) {
           return NextResponse.json({ ok: true, ctx: { code: 'bad_order' } });
         }
-        const rows = await sql.unsafe(
-          'SELECT public.phasec_exchange_cj_context($1) AS ctx',
+        const o = await d1First(
+          db,
+          `SELECT id, order_number, status, customer_name, customer_email, customer_phone,
+                  shipping_address, items, cj_order_number, exchange_options
+             FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
-        return NextResponse.json({ ok: true, ctx: rows[0]?.ctx ?? { code: 'bad_order' } });
+        if (!o) return NextResponse.json({ ok: true, ctx: { code: 'bad_order' } });
+        // شكل السياق نفسه: العنوان مفكوك + البنود من items JSON (D1 بلا order_items)
+        let address: unknown = null;
+        try {
+          address =
+            typeof o.shipping_address === 'string' && o.shipping_address
+              ? JSON.parse(o.shipping_address)
+              : null;
+        } catch {
+          address = null;
+        }
+        let items: unknown = [];
+        try {
+          items =
+            typeof o.items === 'string' && o.items ? JSON.parse(o.items) : o.items ?? [];
+        } catch {
+          items = [];
+        }
+        return NextResponse.json({
+          ok: true,
+          ctx: {
+            code: 'ok',
+            order: {
+              id: Number(o.id),
+              order_number: (o.order_number as string) ?? null,
+              status: String(o.status ?? ''),
+              customer_name: (o.customer_name as string) ?? null,
+              customer_email: (o.customer_email as string) ?? null,
+              customer_phone: (o.customer_phone as string) ?? null,
+              address,
+              items,
+              cj_order_number: (o.cj_order_number as string) ?? null,
+            },
+          },
+        });
       }
 
       // ─── Phase D: نجاح الحجز (cj_order_number + EXCHANGE_SUCCESS) ───
@@ -131,9 +234,20 @@ export async function POST(req: Request) {
           return bad(400, 'bad params');
         }
         const extra = params.extra && typeof params.extra === 'object' ? params.extra : null;
-        await sql.unsafe(
-          'SELECT public.phasec_exchange_booked($1, $2, $3, $4, $5) AS r',
-          [orderId, cjNumber, chosenId, chosenTitle, extra],
+        await d1Run(
+          db,
+          "UPDATE orders SET cj_order_number = ?, status = CASE WHEN status IN ('pending','paid','awaiting_exchange') THEN 'processing' ELSE status END, updated_at = datetime('now') WHERE id = ?",
+          [cjNumber, orderId],
+        );
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          [
+            'EXCHANGE_SUCCESS',
+            orderId,
+            JSON.stringify({ cj_order_number: cjNumber, chosen_id: chosenId, chosen_title: chosenTitle, extra }),
+            'info',
+          ],
         );
         return NextResponse.json({ ok: true });
       }
@@ -149,9 +263,15 @@ export async function POST(req: Request) {
             || !base || !Number.isInteger(bump) || bump < 1) {
           return bad(400, 'bad params');
         }
-        await sql.unsafe(
-          'SELECT public.phasec_exchange_burn($1, $2, $3, $4, $5) AS r',
-          [orderId, base, bump, number, reason],
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          [
+            'CJ_NUMBER_BURNED',
+            orderId,
+            JSON.stringify({ base, bump, number, reason }),
+            'warning',
+          ],
         );
         return NextResponse.json({ ok: true });
       }
@@ -164,76 +284,189 @@ export async function POST(req: Request) {
         if (orderId !== null && (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000)) {
           return NextResponse.json({ ok: true, r: { code: 'not_found' } });
         }
-        const rows = await sql.unsafe(
-          'SELECT public.phasec_webhook_find_order($1, $2, $3) AS r',
-          [orderId, cjId, track],
-        );
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? { code: 'not_found' } });
+        let row: Record<string, unknown> | null = null;
+        if (orderId != null) {
+          row = await d1First(
+            db,
+            'SELECT id, status, payment_method, cj_order_number, tracking_number FROM orders WHERE id = ? LIMIT 1',
+            [orderId],
+          );
+        }
+        if (!row && cjId) {
+          row = await d1First(
+            db,
+            'SELECT id, status, payment_method, cj_order_number, tracking_number FROM orders WHERE cj_order_number = ? LIMIT 1',
+            [cjId],
+          );
+        }
+        if (!row && track) {
+          row = await d1First(
+            db,
+            'SELECT id, status, payment_method, cj_order_number, tracking_number FROM orders WHERE tracking_number = ? LIMIT 1',
+            [track],
+          );
+        }
+        if (!row) return NextResponse.json({ ok: true, r: { code: 'not_found' } });
+        return NextResponse.json({
+          ok: true,
+          r: {
+            code: 'ok',
+            orderId: Number(row.id),
+            status: String(row.status ?? ''),
+            payment_method: (row.payment_method as string) ?? null,
+            cj_order_number: (row.cj_order_number as string) ?? null,
+            tracking_number: (row.tracking_number as string) ?? null,
+          },
+        });
       }
 
-      // ─── Phase E: آلة حالات forward-only (SECURITY DEFINER) ───
+      // ─── Phase E: آلة حالات forward-only ───
+      // الرموز من سلاسل laclarc-api: dup · dup-alive · advance · paid · completed
       case 'webhook_mutate': {
         const orderId = Number(params.orderId);
-        const action = String(params.action ?? '').slice(0, 32);
+        const mutAction = String(params.action ?? '').slice(0, 32);
         const track = String(params.track ?? '').slice(0, 64);
         const cjId = String(params.cjId ?? '').slice(0, 64);
         const status = String(params.status ?? '').slice(0, 32);
         if (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000) {
           return bad(400, 'bad orderId');
         }
-        const rows = await sql.unsafe(
-          'SELECT public.phasec_webhook_order_mutate($1, $2, $3, $4, $5) AS r',
-          [orderId, action, track, cjId, status],
+        const row = await d1First(
+          db,
+          'SELECT id, status, cj_order_number, tracking_number FROM orders WHERE id = ? LIMIT 1',
+          [orderId],
         );
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? { ok: false } });
+        if (!row) return NextResponse.json({ ok: true, r: { ok: false, code: 'not_found' } });
+        const cur = String(row.status ?? '');
+
+        if (mutAction === 'paid') {
+          // "order marked paid" — pending→paid ذرياً · سبق → dup-alive · حالة أعمق → dup
+          if (cur === 'paid' || cur === 'completed' || cur === 'fulfilled') {
+            return NextResponse.json({ ok: true, r: { ok: true, changed: false, code: 'dup-alive' } });
+          }
+          if (cur !== 'pending' && cur !== 'manual') {
+            return NextResponse.json({ ok: true, r: { ok: true, changed: false, code: 'dup' } });
+          }
+          await d1Run(
+            db,
+            "UPDATE orders SET status = 'paid', updated_at = datetime('now') WHERE id = ? AND status = ?",
+            [orderId, cur],
+          );
+          await d1Run(
+            db,
+            'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+            ['WEBHOOK_MARKED_PAID', orderId, JSON.stringify({ cjId }), 'info'],
+          );
+          return NextResponse.json({ ok: true, r: { ok: true, changed: true, code: 'paid' } });
+        }
+
+        if (mutAction === 'tracking' || mutAction === 'logistic') {
+          // رقم التتبع: فقط إذا خاوي (idempotent — إعادة التشغيل = صفر فروق)
+          if (track && !row.tracking_number) {
+            await d1Run(
+              db,
+              "UPDATE orders SET tracking_number = ?, updated_at = datetime('now') WHERE id = ?",
+              [track, orderId],
+            );
+            await d1Run(
+              db,
+              'INSERT INTO shipment_events (order_id, event_type, status_raw, location, description, event_time) VALUES (?, ?, ?, ?, ?, datetime(\'now\'))',
+              [orderId, 'TRACKING', track, null, `Tracking assigned: ${track}`],
+            );
+            return NextResponse.json({ ok: true, r: { ok: true, changed: true, code: 'tracking_set' } });
+          }
+          return NextResponse.json({ ok: true, r: { ok: true, changed: false, code: 'dup-alive' } });
+        }
+
+        if (mutAction === 'advance' || mutAction === 'status') {
+          const target = status.toLowerCase();
+          const curRank = STATUS_RANK[cur] ?? -1;
+          const tgtRank = STATUS_RANK[target];
+          if (tgtRank == null) {
+            return NextResponse.json({ ok: true, r: { ok: false, code: 'unknown_status' } });
+          }
+          if (tgtRank < curRank) {
+            // forward-only — regression = تجاهل (idempotent replay protection)
+            return NextResponse.json({ ok: true, r: { ok: true, changed: false, code: 'stale' } });
+          }
+          if (tgtRank === curRank) {
+            return NextResponse.json({ ok: true, r: { ok: true, changed: false, code: 'dup-alive' } });
+          }
+          await d1Run(
+            db,
+            'UPDATE orders SET status = ?, updated_at = datetime(\'now\'), delivered_at = CASE WHEN ? >= 4 AND delivered_at IS NULL THEN datetime(\'now\') ELSE delivered_at END WHERE id = ?',
+            [target, tgtRank, orderId],
+          );
+          if (track && !row.tracking_number) {
+            await d1Run(db, 'UPDATE orders SET tracking_number = ? WHERE id = ?', [track, orderId]);
+          }
+          await d1Run(
+            db,
+            'INSERT INTO shipment_events (order_id, event_type, status_raw, location, description, event_time) VALUES (?, ?, ?, ?, ?, datetime(\'now\'))',
+            [orderId, target.toUpperCase(), status, null, `Status advanced: ${cur} → ${target}`],
+          );
+          return NextResponse.json({ ok: true, r: { ok: true, changed: true, code: target } });
+        }
+
+        return NextResponse.json({ ok: true, r: { ok: false, code: 'unknown_action' } });
       }
 
-      // ─── Phase E: أرشفة حدث ويبهوك (أنواع [A-Z0-9_] فقط + تعقيم مفاتيح الأسرار فالـ SQL) ───
+      // ─── Phase E: أرشفة حدث ويبهوك (أنواع [A-Z0-9_] فقط) ───
       case 'webhook_event': {
         const type = String(params.type ?? '').slice(0, 64);
-        const orderId = params.orderId == null ? null : Number(params.orderId);
+        const evOrderId = params.orderId == null ? null : Number(params.orderId);
         const details = params.details && typeof params.details === 'object' ? params.details : {};
         const severity = String(params.severity ?? 'info').slice(0, 16);
         if (!/^[A-Z0-9_]{1,64}$/.test(type)) {
           return bad(400, 'bad event type');
         }
-        if (orderId !== null && (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000)) {
+        if (evOrderId !== null && (!Number.isInteger(evOrderId) || evOrderId <= 0 || evOrderId > 2_000_000_000)) {
           return bad(400, 'bad orderId');
         }
-        await sql.unsafe(
-          'SELECT public.phasec_webhook_event($1, $2, $3, $4) AS r',
-          [type, orderId, details, severity],
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          [type, evOrderId, JSON.stringify(details), severity],
         );
         return NextResponse.json({ ok: true });
       }
 
-      // ─── Phase E: نبض الويبهوك (دوك CJ 3.3 — صف واحد id=1) ───
+      // ─── Phase E: نبض الويبهوك (صف واحد id=1) ───
       case 'webhook_heartbeat': {
         const type = String(params.type ?? '').slice(0, 40);
-        await sql.unsafe('SELECT public.phasec_webhook_heartbeat($1) AS r', [type]);
+        await d1Run(
+          db,
+          `INSERT INTO cj_webhook_heartbeat (id, last_at, last_type) VALUES (1, datetime('now'), ?)
+           ON CONFLICT (id) DO UPDATE SET last_at = datetime('now'), last_type = excluded.last_type`,
+          [type],
+        );
         return NextResponse.json({ ok: true });
       }
 
       case 'webhook_heartbeat_get': {
-        const rows = await sql.unsafe('SELECT public.phasec_webhook_heartbeat_get() AS r');
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? { ok: false } });
+        const row = await d1First(db, 'SELECT last_at, last_type FROM cj_webhook_heartbeat WHERE id = 1 LIMIT 1');
+        if (!row) return NextResponse.json({ ok: true, r: { ok: false } });
+        return NextResponse.json({
+          ok: true,
+          r: { ok: true, last_at: row.last_at, last_type: row.last_type },
+        });
       }
 
-      // ─── Phase E-2: سياق CAPI/الدفع (SELECT مضيق — rw عنده SELECT على orders) ───
+      // ─── Phase E-2: سياق CAPI/الدفع (SELECT مضيق — بلا أسرار) ───
       // PII للـ Purchase (conversionService) + stripe_session_id للبوابة المالية API-level.
-      // بلا أسرار — القيم تُستهلك فالـ Rust worker برك.
       case 'capi_context': {
         const orderId = Number(params.orderId);
         if (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000) {
           return NextResponse.json({ ok: true, r: null });
         }
-        const rows = await sql.unsafe(
-          `SELECT total_amount, customer_email, customer_phone, customer_name, customer_city,
+        const row = await d1First(
+          db,
+          `SELECT total AS total_amount, customer_email, customer_phone, customer_name, customer_city,
                   utm_source, utm_campaign, click_id, stripe_session_id, payment_method
-             FROM orders WHERE id = $1 LIMIT 1`,
+             FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
-        return NextResponse.json({ ok: true, r: rows[0] ?? null });
+        return NextResponse.json({ ok: true, r: row ?? null });
       }
 
       // ─── سجل الأحداث ───
@@ -242,14 +475,16 @@ export async function POST(req: Request) {
         const lim = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 200) : 50;
         const type = params.type;
         if (typeof type === 'string' && type.length > 0 && type.length <= 64) {
-          const rows = await sql.unsafe(
-            'SELECT id, event_type, order_id, details, severity, created_at FROM system_events WHERE event_type = $1 ORDER BY created_at DESC LIMIT $2',
+          const rows = await d1All(
+            db,
+            'SELECT id, event_type, order_id, details, severity, created_at FROM system_events WHERE event_type = ? ORDER BY created_at DESC LIMIT ?',
             [type, lim],
           );
           return NextResponse.json({ ok: true, rows });
         }
-        const rows = await sql.unsafe(
-          'SELECT id, event_type, order_id, details, severity, created_at FROM system_events ORDER BY created_at DESC LIMIT $1',
+        const rows = await d1All(
+          db,
+          'SELECT id, event_type, order_id, details, severity, created_at FROM system_events ORDER BY created_at DESC LIMIT ?',
           [lim],
         );
         return NextResponse.json({ ok: true, rows });
@@ -257,25 +492,27 @@ export async function POST(req: Request) {
 
       // ─── قراءة إعدادات الظهور ───
       case 'settings_get': {
-        const rows = await sql.unsafe(
-          "SELECT key, value FROM store_settings WHERE key = ANY($1::text[])",
-          [['show_reels', 'hidden_routes', 'hidden_sections']],
+        const rows = await d1All(
+          db,
+          "SELECT key, value FROM store_settings WHERE key IN ('show_reels', 'hidden_routes', 'hidden_sections')",
         );
         return NextResponse.json({ ok: true, rows });
       }
 
-      // ─── كتابة إعداد واحد (دالة SECURITY DEFINER بنفس القيود) ───
+      // ─── كتابة إعداد واحد ───
       case 'settings_put': {
-        const key = String(params.key ?? '');
+        const keyP = String(params.key ?? '');
         const value = String(params.value ?? '');
-        if (!/^[a-z0-9_]{1,64}$/.test(key) || value.length > 10000) {
+        if (!/^[a-z0-9_]{1,64}$/.test(keyP) || value.length > 10000) {
           return bad(400, 'Invalid setting');
         }
-        const rows = await sql.unsafe(
-          'SELECT public.phasec_set_setting($1, $2) AS r',
-          [key, value],
+        await d1Run(
+          db,
+          `INSERT INTO store_settings (key, value) VALUES (?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+          [keyP, value],
         );
-        return NextResponse.json({ ok: true, data: rows[0] ?? null });
+        return NextResponse.json({ ok: true, data: { r: { ok: true } } });
       }
 
       // ─── Phase F: الحجز العادي (E10 Reconcile) ───
@@ -284,45 +521,108 @@ export async function POST(req: Request) {
         if (!Number.isInteger(orderId) || orderId <= 0 || orderId > 2_000_000_000) {
           return NextResponse.json({ ok: true, ctx: { code: 'bad_order' } });
         }
-        const rows = await sql.unsafe('SELECT phasef_regular_cj_context($1) AS r', [orderId]);
-        return NextResponse.json({ ok: true, ctx: rows[0]?.r ?? { code: 'order_not_found' } });
+        const o = await d1First(
+          db,
+          `SELECT id, order_number, status, customer_name, customer_email, customer_phone,
+                  shipping_address, items, cj_order_number
+             FROM orders WHERE id = ? LIMIT 1`,
+          [orderId],
+        );
+        if (!o) return NextResponse.json({ ok: true, ctx: { code: 'order_not_found' } });
+        let items: unknown = [];
+        try {
+          items = typeof o.items === 'string' && o.items ? JSON.parse(o.items) : o.items ?? [];
+        } catch {
+          items = [];
+        }
+        return NextResponse.json({
+          ok: true,
+          ctx: {
+            code: 'ok',
+            order: {
+              id: Number(o.id),
+              order_number: (o.order_number as string) ?? null,
+              status: String(o.status ?? ''),
+              customer_name: (o.customer_name as string) ?? null,
+              customer_email: (o.customer_email as string) ?? null,
+              customer_phone: (o.customer_phone as string) ?? null,
+              shipping_address: (o.shipping_address as string) ?? null,
+              items,
+              cj_order_number: (o.cj_order_number as string) ?? null,
+            },
+          },
+        });
       }
       case 'regular_booked': {
         const orderId = Number(params.orderId);
         const number = String(params.number ?? '');
         const extra = (params.extra as Record<string, unknown>) ?? {};
         if (!Number.isInteger(orderId) || orderId <= 0) return bad(400, 'Bad orderId');
-        const rows = await sql.unsafe('SELECT phasef_regular_booked($1,$2,$3::jsonb) AS r', [
-          orderId,
-          number.slice(0, 64),
-          JSON.stringify(extra),
-        ]);
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? null });
+        await d1Run(
+          db,
+          "UPDATE orders SET cj_order_number = ?, status = CASE WHEN status IN ('pending','paid') THEN 'processing' ELSE status END, updated_at = datetime('now') WHERE id = ?",
+          [number.slice(0, 64), orderId],
+        );
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          ['REGULAR_BOOKED', orderId, JSON.stringify({ number: number.slice(0, 64), extra }), 'info'],
+        );
+        return NextResponse.json({ ok: true, r: { ok: true } });
       }
       case 'regular_defer': {
         const orderId = Number(params.orderId);
         const reason = String(params.reason ?? 'unknown').slice(0, 64);
         const details = (params.details as Record<string, unknown>) ?? {};
         if (!Number.isInteger(orderId) || orderId <= 0) return bad(400, 'Bad orderId');
-        const rows = await sql.unsafe('SELECT phasef_regular_defer($1,$2,$3::jsonb) AS r', [
-          orderId,
-          reason,
-          JSON.stringify(details),
-        ]);
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? null });
+        await d1Run(
+          db,
+          'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+          ['REGULAR_DEFERRED', orderId, JSON.stringify({ reason, details }), 'warning'],
+        );
+        return NextResponse.json({ ok: true, r: { ok: true } });
       }
       case 'reconcile_pick': {
-        const rows = await sql.unsafe('SELECT phasef_reconcile_pick($1) AS r', [5]);
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? [] });
+        // طلبات CJ بلا tracking — الحزام الأمان تاع الكرون (حتى هنا عبر D1)
+        const rows = await d1All(
+          db,
+          `SELECT id, cj_order_number FROM orders
+            WHERE cj_order_number IS NOT NULL AND cj_order_number != ''
+              AND tracking_number IS NULL
+              AND status IN ('processing','shipped','paid')
+            ORDER BY updated_at ASC LIMIT 5`,
+        );
+        return NextResponse.json({ ok: true, r: rows });
       }
       case 'review_invite_pick': {
-        const rows = await sql.unsafe('SELECT phasef_review_invite_pick() AS r');
-        return NextResponse.json({ ok: true, r: rows[0]?.r ?? [] });
+        // طلبات delivered بلا توكن ريفيو وبدعوة سابقة — كandidat للإيميل
+        const rows = await d1All(
+          db,
+          `SELECT id, order_number, customer_name, customer_email, delivered_at,
+                  review_invited_at AS invited_at
+             FROM orders
+            WHERE status IN ('delivered','completed','fulfilled')
+              AND (review_token IS NULL OR review_token = '')
+              AND review_invited_at IS NULL
+              AND customer_email IS NOT NULL
+              AND customer_email != ''
+              AND customer_email NOT LIKE '%@laclarc.com'
+            ORDER BY delivered_at DESC LIMIT 10`,
+        );
+        return NextResponse.json({ ok: true, r: rows });
       }
       case 'review_invite_mark': {
         const orderId = Number(params.orderId);
         if (!Number.isInteger(orderId) || orderId <= 0) return bad(400, 'Bad orderId');
-        await sql.unsafe('SELECT phasef_review_invite_mark($1) AS r', [orderId]);
+        await d1Run(
+          db,
+          `UPDATE orders
+              SET review_token = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' || substr('89ab',abs(random()) % 4 + 1, 1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))),
+                  review_invited_at = datetime('now'),
+                  updated_at = datetime('now')
+            WHERE id = ? AND review_token IS NULL`,
+          [orderId],
+        );
         return NextResponse.json({ ok: true });
       }
 
@@ -330,35 +630,44 @@ export async function POST(req: Request) {
       case 'email_confirm': {
         const orderId = Number(params.orderId);
         if (!Number.isInteger(orderId) || orderId <= 0) return bad(400, 'Bad orderId');
-        const oRows = await sql.unsafe(
-          `SELECT id, order_number, total_amount, customer_email, customer_name
-             FROM orders WHERE id = $1 LIMIT 1`,
+        const o = await d1First(
+          db,
+          `SELECT id, order_number, total, customer_email, customer_name, items
+             FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
-        const o = oRows[0] as
-          | { id: number; order_number: string | null; total_amount: string | number;
-              customer_email: string | null; customer_name: string | null }
-          | undefined;
         if (!o) return NextResponse.json({ ok: true, sent: false, reason: 'order_missing' });
         const email = String(o.customer_email ?? '');
         if (!email || email.includes('@laclarc.com')) {
           return NextResponse.json({ ok: true, sent: false, reason: 'email_guard' });
         }
-        const iRows = await sql.unsafe(
-          `SELECT oi.quantity, oi.price_at_purchase, p.title, p.image_url
-             FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
-            WHERE oi.order_id = $1 ORDER BY oi.id`,
-          [orderId],
-        );
+        // بنود الطلب من items JSON (D1 بلا order_items — نفس شكل OrderEmailItem)
+        const items: OrderEmailItem[] = [];
+        try {
+          const parsed = typeof o.items === 'string' ? JSON.parse(o.items) : o.items;
+          if (Array.isArray(parsed)) {
+            for (const it of parsed.slice(0, 20)) {
+              const p = it as Record<string, unknown>;
+              items.push({
+                quantity: Number(p.quantity) || 1,
+                price_at_purchase: Number(p.price) || 0,
+                title: typeof p.title === 'string' ? p.title : 'Product',
+                image_url: typeof p.image_url === 'string' ? p.image_url : undefined,
+              });
+            }
+          }
+        } catch {
+          /* items optional */
+        }
         await sendEmail({
           to: email,
-          subject: orderSubject(o.order_number, o.id),
+          subject: orderSubject((o.order_number as string) ?? null, Number(o.id)),
           html: orderConfirmation({
-            orderId: o.id,
-            orderNumber: o.order_number ?? undefined,
-            total: String(o.total_amount),
-            items: iRows as unknown as OrderEmailItem[],
-            customerName: o.customer_name ?? undefined,
+            orderId: Number(o.id),
+            orderNumber: (o.order_number as string) ?? undefined,
+            total: String(o.total),
+            items,
+            customerName: (o.customer_name as string) ?? undefined,
           }),
         });
         return NextResponse.json({ ok: true, sent: true });
@@ -366,37 +675,39 @@ export async function POST(req: Request) {
       case 'email_review_invite': {
         const orderId = Number(params.orderId);
         if (!Number.isInteger(orderId) || orderId <= 0) return bad(400, 'Bad orderId');
-        const oRows = await sql.unsafe(
-          `SELECT id, order_number, customer_name, customer_email, review_token
-             FROM orders WHERE id = $1 LIMIT 1`,
+        const o = await d1First(
+          db,
+          `SELECT id, order_number, customer_name, customer_email, review_token, items
+             FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
-        const o = oRows[0] as
-          | { id: number; order_number: string | null; customer_name: string | null;
-              customer_email: string | null; review_token: string | null }
-          | undefined;
         if (!o || !o.review_token || !o.customer_email) {
           return NextResponse.json({ ok: true, sent: false, reason: 'missing' });
         }
-        if (o.customer_email.includes('@laclarc.com')) {
+        if (String(o.customer_email).includes('@laclarc.com')) {
           return NextResponse.json({ ok: true, sent: false, reason: 'email_guard' });
         }
-        const iRows = await sql.unsafe(
-          `SELECT p.title, p.image_url FROM order_items oi
-             LEFT JOIN products p ON p.id = oi.product_id
-            WHERE oi.order_id = $1 ORDER BY oi.id LIMIT 1`,
-          [orderId],
-        );
+        // أول صورة منتج من items JSON (كان order_items JOIN products LIMIT 1)
+        let productImage: string | undefined = undefined;
+        try {
+          const parsed = typeof o.items === 'string' ? JSON.parse(o.items) : o.items;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            const first = parsed[0] as Record<string, unknown>;
+            if (typeof first.image_url === 'string') productImage = first.image_url;
+          }
+        } catch {
+          /* optional */
+        }
         const site = process.env.NEXT_PUBLIC_SITE_URL || 'https://laclarc.com';
         await sendEmail({
-          to: o.customer_email,
+          to: String(o.customer_email),
           subject: 'How was your order? Get 5% off your next one ⭐',
           html: reviewInvite({
-            customerName: o.customer_name ?? undefined,
-            orderId: o.id,
-            orderNumber: o.order_number ?? undefined,
-            reviewUrl: `${site}/review/${o.id}?t=${o.review_token}`,
-            product: { image_url: ((iRows[0] as { image_url?: string | null } | undefined)?.image_url ?? undefined) },
+            customerName: (o.customer_name as string) ?? undefined,
+            orderId: Number(o.id),
+            orderNumber: (o.order_number as string) ?? undefined,
+            reviewUrl: `${site}/review/${o.id}?t=${String(o.review_token)}`,
+            product: { image_url: productImage },
           }),
         });
         return NextResponse.json({ ok: true, sent: true });
@@ -408,10 +719,5 @@ export async function POST(req: Request) {
   } catch (err: unknown) {
     console.warn('[phasec-db] action failed:', action, (err as Error)?.message);
     return bad(500, 'DB error');
-  } finally {
-    // إغلاق مؤجل — نفس نمط pb-db (end() خلال waitUntil كان كيكسر الpool)
-    try {
-      await sql.end({ timeout: 5 });
-    } catch { /* idle_timeout backstop */ }
   }
 }

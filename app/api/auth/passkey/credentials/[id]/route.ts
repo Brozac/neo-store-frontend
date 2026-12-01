@@ -2,14 +2,14 @@
 // إدارة البصمات — user-owned check داخل الدوال (ok:FOUND) → 404 إلا ماكاينش
 // PUT 200 {success:true,name} · DELETE 200 {success:true} · 400 بلا سميّة · 401/403/404/500
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { waCredGet, waCredRename, waCredDelete } from '@/lib/d1-webauthn';
 import { getPbRuntime } from '@/lib/pb/pb-env';
 import {
   pbJsonBody,
   pbPasskeyAudit,
   pbPasskeyAuth,
   pbPasskeyUserId,
-  pbPhasefRow,
   pbWarn,
 } from '@/app/api/auth/passkey/_pb-passkey';
 
@@ -30,14 +30,16 @@ export async function PUT(
     const name = typeof body.name === 'string' ? body.name.trim().slice(0, 50) : '';
     if (!name) return NextResponse.json({ error: 'A name is required.' }, { status: 400 });
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
-    const r = await pbPhasefRow<{ ok: boolean }>(
-      sql,
-      'SELECT phasef_webauthn_cred_rename($1, $2, $3) AS r',
-      [id, pbPasskeyUserId(auth.user), name],
-    );
+    const userId = pbPasskeyUserId(auth.user);
+    // user-owned check (كان ok:FOUND داخل الدالة) — 404 إلا ماكاينش
+    const owned = await waCredGet(db, id);
+    if (!owned || Number(owned.user_id) !== userId) {
+      return NextResponse.json({ error: 'Credential not found.' }, { status: 404 });
+    }
+    const r = await waCredRename(db, id, userId, name);
     if (!r || r.ok !== true) {
       return NextResponse.json({ error: 'Credential not found.' }, { status: 404 });
     }
@@ -58,21 +60,19 @@ export async function DELETE(
   if (!auth.ok) return auth.res;
 
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
     const userId = pbPasskeyUserId(auth.user);
-    const r = await pbPhasefRow<{ ok: boolean }>(
-      sql,
-      'SELECT phasef_webauthn_cred_delete($1, $2) AS r',
-      [id, userId],
-    );
-    if (!r || r.ok !== true) {
+    // user-owned check (كان ok:FOUND داخل الدالة)
+    const owned = await waCredGet(db, id);
+    if (!owned || Number(owned.user_id) !== userId) {
       return NextResponse.json({ error: 'Credential not found.' }, { status: 404 });
     }
+    await waCredDelete(db, id, userId);
 
     const { waitUntil } = await getPbRuntime();
-    pbPasskeyAudit(sql, waitUntil, 'PASSKEY_DELETED', userId, {
+    pbPasskeyAudit(db, waitUntil, 'PASSKEY_DELETED', userId, {
       credentialId: String(id).slice(0, 8) + '…',
     });
 

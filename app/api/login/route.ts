@@ -2,9 +2,10 @@
 // 401 'Invalid credentials' · 403 unverified · 200 {message,token,user} · 500 'Server error'
 // 🩹 F-H1 — زايد على الباك القديم: كوكي الجلسة httpOnly session_token
 //   (نفس الكوكي اللي كيقراه /api/orders/my-orders عبر pbExtractToken).
-// DB عبر SEC definer: phasef_user_by_email.
+// DB عبر D1 (env.DB) — جدول users مباشرة (Phase III)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1UserByEmail } from '@/lib/d1-user';
 import { getPbJwtSecret, pbSignUserJwt } from '@/lib/pb/pb-jwt';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { compare } from 'bcryptjs';
@@ -15,15 +16,6 @@ const AUTH_LIMIT = { max: 10, windowMs: 15 * 60 * 1000 };
 
 function normalizeEmail(email: unknown): string {
   return String(email ?? '').trim().toLowerCase();
-}
-
-interface UserByEmail {
-  found?: boolean;
-  id?: number;
-  name?: string | null;
-  email?: string | null;
-  password_hash?: string | null;
-  is_verified?: boolean;
 }
 
 export async function POST(request: Request) {
@@ -38,12 +30,11 @@ export async function POST(request: Request) {
 
     const secret = await getPbJwtSecret();
     if (!secret) return NextResponse.json({ message: 'Server error' }, { status: 500 });
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ message: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ message: 'Server error' }, { status: 500 });
 
-    const rows = await sql.unsafe('SELECT phasef_user_by_email($1) AS r', [cleanEmail]);
-    const u = (rows[0]?.r ?? null) as UserByEmail | null;
-    if (!u?.found) {
+    const u = await d1UserByEmail(db, cleanEmail);
+    if (!u) {
       return NextResponse.json({ message: 'Invalid credentials' }, { status: 401 });
     }
 

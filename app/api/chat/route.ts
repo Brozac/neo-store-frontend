@@ -2,7 +2,8 @@
 // IDOR Defense: بيانات الطلب الحقيقية تُحقن بعد تطابق مزدوج (order + email) — phasef_chat_order_context
 // 30 رسالة/10د/IP — الرفض بنفس لغة الزبون (نفس الردود الاحتياطية حرفياً)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1First } from '@/lib/admin-d1';
 import { pbSecret } from '@/lib/pb/pb-user';
 import { getPbRuntime } from '@/lib/pb/pb-env';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
@@ -101,22 +102,38 @@ export async function POST(request: Request) {
       if (!emailMatch) {
         orderContext = `\n[The customer asked about order #${orderId} but hasn't provided their email yet. Politely ask them to write the email address used in the order for verification, in the customer's language. Do NOT reveal any order information before verification.]`;
       } else {
-        const sql = await getRwSql();
-        if (sql) {
-          const rows = await sql.unsafe('SELECT phasef_chat_order_context($1,$2) AS r', [
-            orderId,
-            emailMatch[0],
-          ]);
-          const v = rows[0]?.r as
-            | { kind: string; status?: string; amount?: number; tracking?: string }
-            | null
-            | undefined;
-          if (!v || v.kind === 'missing') {
+        const db = await getD1();
+        if (db) {
+          // (كان phasef_chat_order_context) — تطابق مزدوج order_id + email قبل حقن أي بيانات
+          const o = await d1First(
+            db,
+            'SELECT customer_email, status, total, tracking_number FROM orders WHERE id = ? LIMIT 1',
+            [parseInt(orderId, 10)],
+          );
+          let kind = 'missing';
+          let v: { status?: string; amount?: number; tracking?: string } = {};
+          if (o) {
+            const oEmail = String(o.customer_email ?? '').trim().toLowerCase();
+            const qEmail = emailMatch[0].trim().toLowerCase();
+            if (!oEmail || oEmail !== qEmail) {
+              kind = 'mismatch';
+            } else {
+              kind = 'verified';
+              v = {
+                status: String(o.status ?? ''),
+                amount: Number(o.total) || 0,
+                tracking: (o.tracking_number as string) || '',
+              };
+            }
+          }
+          {
+            if (kind === 'missing') {
             orderContext = `\n[No order found matching #${orderId}. Politely ask the customer to double-check the number, in the customer's language.]`;
-          } else if (v.kind === 'verified') {
-            orderContext = `\n[Verified real order data: Order #${orderId}, status: "${v.status}". Amount: $${v.amount}. Tracking: "${v.tracking}". Reassure the customer briefly, in the customer's language.]`;
-          } else {
-            orderContext = `\n[Security: ownership of order #${orderId} could not be verified with this email. Politely apologize and suggest using the "Track My Order" page on the website with the correct email, in the customer's language. Do NOT reveal any order details and do NOT confirm whether the order exists.]`;
+            } else if (kind === 'verified') {
+              orderContext = `\n[Verified real order data: Order #${orderId}, status: "${v.status}". Amount: $${v.amount}. Tracking: "${v.tracking}". Reassure the customer briefly, in the customer's language.]`;
+            } else {
+              orderContext = `\n[Security: ownership of order #${orderId} could not be verified with this email. Politely apologize and suggest using the "Track My Order" page on the website with the correct email, in the customer's language. Do NOT reveal any order details and do NOT confirm whether the order exists.]`;
+            }
           }
         }
       }

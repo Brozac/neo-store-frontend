@@ -24,7 +24,8 @@
 // ═══════════════════════════════════════════════════════════════════════
 import { NextResponse } from 'next/server';
 import { getPbRuntime, pbVar } from '@/lib/pb/pb-env';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1CronSql } from '@/lib/cron-db';
 import { syncOneProductFromCj, purgeZoneFiles } from '@/lib/price-sync';
 import { bumpEdgeCacheVersion } from '@/lib/kv-store';
 
@@ -119,11 +120,12 @@ async function logEvent(
 async function processCjEvent(event: CjWebhookEvent): Promise<void> {
   const type = String(event.type ?? '').trim();
   const mtype = String(event.messageType ?? '').slice(0, 40);
-  const sql = await getRwSql();
-  if (!sql) {
-    console.warn('[wh-cj] rw unavailable — event', type);
+  const db = await getD1();
+  if (!db) {
+    console.warn('[wh-cj] D1 unavailable — event', type);
     return;
   }
+  const sql = d1CronSql(db);
   try {
     await heartbeat(sql, type || 'EMPTY', mtype);
 
@@ -178,7 +180,7 @@ async function processCjEvent(event: CjWebhookEvent): Promise<void> {
     console.warn('[wh-cj] process failed:',
       e instanceof Error ? e.message : e);
   } finally {
-    try { await sql.end({ timeout: 3 }); } catch { /* backstop */ }
+    try { await sql.end(); } catch { /* no-op — D1 بلا pool */ }
   }
 }
 

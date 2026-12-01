@@ -1,8 +1,9 @@
 // POST /api/forgot-password — نقل حرفي من الباك القديم (server.js · authLimiter)
 // anti-enumeration: نفس الرد دايماً — موجود أم لا · 500 {message:'Server error'}
-// DB عبر SEC definer: phasef_user_by_email.
+// DB عبر D1 (env.DB) — users مباشرة (Phase III)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1UserByEmail } from '@/lib/d1-user';
 import { getPbJwtSecret, pbSignUserJwt } from '@/lib/pb/pb-jwt';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { sendEmail } from '@/lib/emails';
@@ -31,14 +32,13 @@ export async function POST(request: Request) {
 
     // ⚠️ DB/env كيتحمّلو هنا (ماشي قبل الرد) — إلا طاحو نرجعو 500 بحال الباك
     const secret = await getPbJwtSecret();
-    const sql = await getRwSql();
-    if (!secret || !sql) return NextResponse.json({ message: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!secret || !db) return NextResponse.json({ message: 'Server error' }, { status: 500 });
 
-    // موجود؟ → typed reset token (15m — 🩹 FIX#3)
-    const rows = await sql.unsafe('SELECT phasef_user_by_email($1) AS r', [cleanEmail]);
-    const u = (rows[0]?.r ?? null) as { found?: boolean; id?: number } | null;
+    // موجود؟ → typed reset token (15m — 🩹 FIX#3) — anti-enumeration: نفس الرد دايماً
+    const u = await d1UserByEmail(db, cleanEmail);
 
-    if (u?.found && u.id != null) {
+    if (u && u.id != null) {
       const resetToken = await pbSignUserJwt({ id: u.id, type: 'reset' }, secret, 15 * 60);
       const resetUrl = `${frontendUrl()}/auth/reset-password?token=${resetToken}`;
 

@@ -10,8 +10,10 @@
 //   الحل: hashSync(randomUUID()+Date.now(), 10) — bcrypt.compare كيفشل دايماً
 //   على هاد الـ hash (ما كاينش password كيمشي معاه) → حساب بلا password فعلياً،
 //   وآمن: حتى حادث ما يقدر يدخل بكلمة سر على حساب social.
+// DB عبر D1 (env.DB) — users مباشرة (Phase III)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1UserByEmail, d1UserRegister, d1UserEvent } from '@/lib/d1-user';
 import { getPbJwtSecret, pbSignUserJwt } from '@/lib/pb/pb-jwt';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { hashSync } from 'bcryptjs';
@@ -22,19 +24,6 @@ const AUTH_LIMIT = { max: 10, windowMs: 15 * 60 * 1000 };
 
 function normalizeEmail(email: unknown): string {
   return String(email ?? '').trim().toLowerCase();
-}
-
-interface UserByEmail {
-  found?: boolean;
-  id?: number;
-  name?: string | null;
-  email?: string | null;
-}
-
-interface RegisterResult {
-  ok?: boolean;
-  id?: number;
-  reason?: string;
 }
 
 export async function POST(request: Request) {
@@ -80,47 +69,43 @@ export async function POST(request: Request) {
 
     const secret = await getPbJwtSecret();
     if (!secret) return NextResponse.json({ error: 'Server error' }, { status: 500 });
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
     // موجود؟ → login · جديد → register
-    let userRows = await sql.unsafe('SELECT phasef_user_by_email($1) AS r', [cleanEmail]);
-    let u = (userRows[0]?.r ?? null) as UserByEmail | null;
+    let u = await d1UserByEmail(db, cleanEmail);
     let user: { id: number; name: string | null; email: string | null };
 
-    if (u?.found && u.id != null) {
+    if (u && u.id != null) {
       user = { id: u.id, name: u.name ?? null, email: u.email ?? null };
       console.log(`🔐 [Social] login via ${String(provider)}: ${cleanEmail}`);
     } else {
       const displayName = String(name || cleanEmail.split('@')[0]).slice(0, 100);
       // ⚠️ hash غير قابل للاستعمال (see header comment) — social = بلا password
       const unusableHash = hashSync(`${crypto.randomUUID()}_${Date.now()}`, 10);
-      const regRows = await sql.unsafe('SELECT phasef_user_register($1, $2, $3, $4) AS r', [
-        displayName,
-        cleanEmail,
-        unusableHash,
-        String(provider),
-      ]);
-      const reg = (regRows[0]?.r ?? null) as RegisterResult | null;
+      const reg = await d1UserRegister(db, {
+        name: displayName,
+        email: cleanEmail,
+        passwordHash: unusableHash,
+        provider: String(provider),
+      });
 
       if (reg?.ok && reg.id != null) {
         user = { id: reg.id, name: displayName, email: cleanEmail };
         console.log(`🆕 [Social] registered via ${String(provider)}: ${cleanEmail}`);
-        // auditEvent('SOCIAL_REGISTER', …) — best-effort بحال الباك
+        // auditEvent('SOCIAL_REGISTER', …) — best-effort بحال الباك (fail-open)
         try {
-          await sql.unsafe("SELECT phasef_event('SOCIAL_REGISTER', $1, $2, $3)", [
-            user.id,
-            JSON.stringify({ provider: String(provider), email: cleanEmail }),
-            'info',
-          ]);
+          await d1UserEvent(db, 'SOCIAL_REGISTER', user.id, {
+            provider: String(provider),
+            email: cleanEmail,
+          });
         } catch (auditErr) {
           console.warn('[pb-social] audit failed:', auditErr instanceof Error ? auditErr.message : auditErr);
         }
       } else if (reg?.reason === 'dup') {
         // سباق تسجيل متوازي → login
-        userRows = await sql.unsafe('SELECT phasef_user_by_email($1) AS r', [cleanEmail]);
-        u = (userRows[0]?.r ?? null) as UserByEmail | null;
-        if (!u?.found || u.id == null) {
+        u = await d1UserByEmail(db, cleanEmail);
+        if (!u || u.id == null) {
           return NextResponse.json({ error: 'Server error' }, { status: 500 });
         }
         user = { id: u.id, name: u.name ?? null, email: u.email ?? null };

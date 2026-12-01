@@ -3,9 +3,10 @@
 // · GET 404 {message:'User not found'} · PUT 400 {message:'Name is required'}
 // Auth من Bearer ولا كوكي الجلسة session_token (ReviewForm/profile كيتصلو بـ
 // credentials:'include' بلا هيدر — نفس نمط /api/orders/my-orders: pbExtractToken).
-// DB عبر SEC definer: phasef_user_profile + phasef_user_update_profile.
+// DB عبر D1 (env.DB) — users مباشرة (Phase III)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1Profile, d1UpdateProfile } from '@/lib/d1-user';
 import { getPbJwtSecret, pbVerifyJwt, PbJwtPayload } from '@/lib/pb/pb-jwt';
 import { pbExtractToken, pbCsrfOk } from '@/lib/pb/pb-secure-checkout';
 
@@ -49,11 +50,10 @@ export async function GET(request: Request) {
     const auth = await authenticate(request);
     if ('error' in auth) return auth.error;
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ message: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ message: 'Server error' }, { status: 500 });
 
-    const rows = await sql.unsafe('SELECT phasef_user_profile($1) AS r', [Number(auth.user.id)]);
-    const profile = (rows[0]?.r ?? null) as ProfileRow | null;
+    const profile = await d1Profile(db, Number(auth.user.id));
     if (!profile) {
       return NextResponse.json({ message: 'User not found' }, { status: 404 });
     }
@@ -76,20 +76,20 @@ export async function PUT(request: Request) {
       return NextResponse.json({ message: 'Name is required' }, { status: 400 });
     }
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ message: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ message: 'Server error' }, { status: 500 });
 
-    const rows = await sql.unsafe('SELECT phasef_user_update_profile($1, $2, $3) AS r', [
+    const updated = await d1UpdateProfile(
+      db,
       userId,
       String(name),
       profilePicture == null ? null : String(profilePicture),
-    ]);
-    const updated = (rows[0]?.r ?? null) as UpdateResult | null;
-    if (!updated?.ok || !updated.profile) {
+    );
+    if (!updated) {
       return NextResponse.json({ message: 'User not found' }, { status: 404 });
     }
     // نفس شكل الباك: RETURNING id, name, email, profile_picture → rows[0]
-    return NextResponse.json({ id: userId, ...updated.profile });
+    return NextResponse.json({ id: userId, ...updated });
   } catch (e) {
     console.warn('[pb-profile] PUT failed:', e instanceof Error ? e.message : e);
     return NextResponse.json({ message: 'Server error' }, { status: 500 });

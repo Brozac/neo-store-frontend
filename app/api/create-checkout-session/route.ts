@@ -204,7 +204,15 @@ export async function POST(request: Request) {
       throw new Error(`stripe ${session.status}`);
     }
 
-    // stripe_session_id ما كاينش في سكيمة D1 — الربط عبر metadata.orderId (عقد verify)
+    // 🆕 Phase III: stripe_session_id توّلا في سكيمة D1 — بوابة CAPI تاع laclarc-api
+    //   كتتحقق من الدفعة API-level (كان ناقص → capi_context كيرجع null → Purchase ضايع)
+    if (orderId && db && typeof session.json.id === 'string' && session.json.id) {
+      await d1Run(db, 'UPDATE orders SET stripe_session_id = ? WHERE id = ?', [
+        session.json.id,
+        orderId,
+      ]).catch(() => {});
+    }
+
     // 🆕 phase-abc — analytics (checkout_start → STORE_ANALYTICS، بلا DB) — صمت عند الفشل
     void writeAnalyticsEvent('checkout_start', { productId: orderId });
     return NextResponse.json({ url: session.json.url });

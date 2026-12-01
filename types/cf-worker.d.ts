@@ -71,11 +71,19 @@ interface CfCronEnv {
   STORE_KV?: KVNamespaceLike;
   NEXT_INC_CACHE_KV?: KVNamespaceLike;
   STORE_ANALYTICS?: AnalyticsDatasetLike;
-  HYPERDRIVE?: { connectionString?: string };
-  // السرّات كسلاسل على env — الاتحاد مع process.env في lib/cron-runner
-  RW_DATABASE_URL?: string;
+  // Phase III: الداتا كلها على D1 (env.DB — laclarc-catalog)
+  DB?: D1DatabaseCronLike;
   CJ_WEBHOOK_SECRET?: string;
   [key: string]: unknown;
+}
+
+interface D1DatabaseCronLike {
+  prepare(query: string): {
+    bind(...values: unknown[]): {
+      all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+      run(): Promise<unknown>;
+    };
+  };
 }
 
 interface CronControllerLike {

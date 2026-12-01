@@ -1,9 +1,10 @@
 // GET /api/verify-email?token= — نقل حرفي من الباك القديم (server.js /api/verify-email)
 // نجاح → 200 HTML (نفس الـ inline styles حرفياً) · فشل → 400 HTML/نص
 // 🩹 FIX#3 — typed token: verify-token لا يصلح أبداً reset-token
-// DB عبر SEC definer: phasef_user_mark_verified.
+// DB عبر D1 (env.DB) — users مباشرة (Phase III)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1MarkVerified } from '@/lib/d1-user';
 import { getPbJwtSecret, pbVerifyJwt } from '@/lib/pb/pb-jwt';
 
 export const dynamic = 'force-dynamic';
@@ -25,8 +26,8 @@ export async function GET(request: Request) {
     if (!token) return htmlResponse('Invalid token.', 400);
 
     const secret = await getPbJwtSecret();
-    const sql = await getRwSql();
-    if (!secret || !sql) return htmlResponse(VERIFY_FAIL_HTML, 400);
+    const db = await getD1();
+    if (!secret || !db) return htmlResponse(VERIFY_FAIL_HTML, 400);
 
     const decoded = await pbVerifyJwt(token, secret);
     if (!decoded) return htmlResponse(VERIFY_FAIL_HTML, 400);
@@ -34,7 +35,7 @@ export async function GET(request: Request) {
     const userId = Number(decoded.id);
     if (!Number.isFinite(userId) || userId <= 0) return htmlResponse(VERIFY_FAIL_HTML, 400);
 
-    await sql.unsafe('SELECT phasef_user_mark_verified($1) AS r', [userId]);
+    await d1MarkVerified(db, userId);
 
     // نفس الـ HTML حرفياً من الباك القديم (inline styles)
     return htmlResponse(

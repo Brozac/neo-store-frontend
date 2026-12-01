@@ -65,15 +65,17 @@ export async function reconcileCjOrders(env: CfCronEnv): Promise<ReconcileResult
   if (!sql) return { ...base, ms: Date.now() - t0, error: 'rw_unavailable' };
 
   try {
+    // SQLite: ALL($1::text[]) → NOT IN (?,…) — نفس SKIP_STATUSES
+    const skipPh = SKIP_STATUSES.map(() => '?').join(',');
     const rows = await sql.unsafe(
       `SELECT id, cj_order_number
        FROM orders
        WHERE cj_order_number IS NOT NULL AND cj_order_number <> ''
          AND (tracking_number IS NULL OR tracking_number = '')
-         AND (status IS NULL OR status <> ALL($1::text[]))
+         AND (status IS NULL OR status NOT IN (${skipPh}))
        ORDER BY created_at DESC
        LIMIT ${CAP}`,
-      [SKIP_STATUSES],
+      SKIP_STATUSES,
     );
 
     for (const row of rows) {
@@ -112,10 +114,11 @@ export async function reconcileCjOrders(env: CfCronEnv): Promise<ReconcileResult
         const isCompleted = statusRaw.toUpperCase() === 'COMPLETED';
 
         if (track) {
+          // SQLite: timestamptz نص ISO — datetime تقبله مباشرة
           const upd = await sql.unsafe(
             `UPDATE orders
              SET tracking_number = $1,
-                 shipped_at = COALESCE(shipped_at, $2::timestamptz),
+                 shipped_at = COALESCE(shipped_at, $2),
                  track_heal_checked_at = now()
              WHERE id = $3 AND (tracking_number IS NULL OR tracking_number = '')
              RETURNING id`,

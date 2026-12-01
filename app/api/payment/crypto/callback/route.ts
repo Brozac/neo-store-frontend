@@ -7,7 +7,8 @@
 // 🩹 NP-C3: بوابة price_amount (توصية الرسمي على الـ re-deposits: check the amount in IPN)
 import { NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1Run, d1First } from '@/lib/admin-d1';
 import { pbSecret } from '@/lib/pb/pb-user';
 import { pbFulfillRegularOrder } from '@/lib/pb/pb-fulfill';
 import { sendEmail } from '@/lib/emails';
@@ -58,15 +59,15 @@ export async function POST(request: Request) {
       return new NextResponse('OK', { status: 200 });
     }
 
-    const sql = await getRwSql();
-    if (!sql) return new NextResponse('Error', { status: 500 });
+    const db = await getD1();
+    if (!db) return new NextResponse('Error', { status: 500 });
 
     // 🩹 NP-C3: بوابة المبلغ — فاتورتنا price_amount = total الأوردر (USD)؛ دفعة بمبلغ مختلف
     //    (re-deposit/خلط) كتتجاهل fail-safe والـ sweeper كيكفل الباقي. فشل القراءة ما كيحبسش —
     //    phasef_crypto_ipn_paid فيها القفل الذري والتعليم pending→paid.
     try {
-      const amtRows = await sql.unsafe('SELECT total_amount FROM orders WHERE id = $1', [orderId]);
-      const totalAmt = Number((amtRows[0]?.total_amount as unknown) ?? NaN);
+      const amtRow = await d1First(db, 'SELECT total FROM orders WHERE id = ? LIMIT 1', [orderId]);
+      const totalAmt = Number((amtRow?.total as unknown) ?? NaN);
       const claimed = Number(body.price_amount);
       if (Number.isFinite(totalAmt) && Number.isFinite(claimed) && Math.abs(claimed - totalAmt) > 0.01) {
         console.warn('[pb-crypto-ipn] price_amount mismatch — ignored:', orderId, claimed, totalAmt);
@@ -76,37 +77,52 @@ export async function POST(request: Request) {
       /* فشل قراءة total — كمّل، الحماية الذرية باقة */
     }
 
-    const paidRows = await sql.unsafe('SELECT phasef_crypto_ipn_paid($1,$2,$3) AS r', [
-      orderId,
-      typeof body.customer_email === 'string' ? body.customer_email : '',
-      // 🩹 NP-F2: payment_id كيجي رقم فالـ IPN الرسمي — نقبلو رقم ولا نص (كان كيتسجل خاوي)
-      body.payment_id == null ? '' : String(body.payment_id),
-    ]);
-    const ord = paidRows[0]?.r as
+    // (كان phasef_crypto_ipn_paid) — قفل ذري pending→paid + payment_ref + RETURNING كامل
+    const claimedEmail = typeof body.customer_email === 'string' ? body.customer_email : '';
+    const payRef = body.payment_id == null ? '' : String(body.payment_id); // 🩹 NP-F2
+    const paidRow = await db
+      .prepare(
+        `UPDATE orders
+            SET status = 'paid',
+                payment_ref = CASE WHEN ? != '' THEN ? ELSE payment_ref END,
+                customer_email = CASE WHEN customer_email IS NULL OR customer_email = '' THEN ? ELSE customer_email END,
+                updated_at = datetime('now')
+          WHERE id = ? AND status = 'pending'
+          RETURNING id, customer_name, customer_email, total, shipping_address, payment_method`,
+      )
+      .bind(payRef, payRef, claimedEmail, orderId)
+      .first();
+    const ord = (paidRow ?? null) as
       | {
           id: number;
           customer_name: string | null;
           customer_email: string | null;
-          total_amount: number;
+          total: number;
           shipping_address: string | null;
           payment_method: string;
         }
-      | null
-      | undefined;
+      | null;
     // null = مسبقاً مدفوع (IPN ولا JIT سبقو) — 200 OK كيفما كان
     if (!ord) return new NextResponse('OK', { status: 200 });
 
     // 🩹 Address Guard — احتياطي فقط (الطلبات v2 عندهم عنوان قبل الدفع)
     const rawAddr = String(ord.shipping_address || '').trim();
     if (looksFakeAddress(rawAddr)) {
-      await sql.unsafe('SELECT phasef_crypto_no_address($1,$2) AS r', [
-        orderId,
-        {
-          amount: ord.total_amount,
-          // 🩹 NP-F2: payment_id رقمي كيتحوّل لنص
-          paymentRef: body.payment_id == null ? null : String(body.payment_id),
-        },
-      ]);
+      // (كان phasef_crypto_no_address) — علم حرج برك: الطلب يبقى paid،
+      // الفulfillment والإيميل يتجاوزو حتى يصلح المدير العنوان (نفس السلوك الأصلي)
+      await d1Run(
+        db,
+        'INSERT INTO system_events (event_type, order_id, details, severity) VALUES (?, ?, ?, ?)',
+        [
+          'CRYPTO_NO_ADDRESS',
+          orderId,
+          JSON.stringify({
+            amount: Number(ord.total),
+            paymentRef: body.payment_id == null ? null : String(body.payment_id),
+          }),
+          'critical',
+        ],
+      ).catch(() => {});
       return new NextResponse('OK', { status: 200 });
     }
 
@@ -114,19 +130,32 @@ export async function POST(request: Request) {
     void (async () => {
       try {
         await pbFulfillRegularOrder(orderId);
-        const itemsRes = await sql
-          .unsafe('SELECT phasef_pixel_items($1) AS r', [orderId])
-          .catch(() => [{ r: [] as unknown[] }]);
+        // (كان phasef_pixel_items) — بنود الطلب من JSON (title/image/qty/price)
+        const pixelItems: OrderEmailItem[] = [];
+        try {
+          const itRow = await d1First(db, 'SELECT items FROM orders WHERE id = ? LIMIT 1', [orderId]);
+          const parsed = typeof itRow?.items === 'string' ? JSON.parse(itRow.items) : itRow?.items;
+          if (Array.isArray(parsed)) {
+            for (const it of parsed.slice(0, 20)) {
+              const p = it as Record<string, unknown>;
+              pixelItems.push({
+                quantity: Number(p.quantity) || 1,
+                price_at_purchase: Number(p.price) || 0,
+                title: typeof p.title === 'string' ? p.title : 'Product',
+                image_url: typeof p.image_url === 'string' ? p.image_url : undefined,
+              });
+            }
+          }
+        } catch {
+          /* items optional */
+        }
         const finalEmail =
           (typeof body.customer_email === 'string' && body.customer_email) || ord.customer_email;
         if (finalEmail && !finalEmail.includes('@laclarc.com')) {
           let orderNumber: string | null = null;
           try {
-            const nRows = await sql.unsafe(
-              'SELECT order_number FROM orders WHERE id = $1',
-              [orderId],
-            );
-            orderNumber = (nRows[0]?.order_number as string | null) ?? null;
+            const nRow = await d1First(db, 'SELECT order_number FROM orders WHERE id = ? LIMIT 1', [orderId]);
+            orderNumber = (nRow?.order_number as string | null) ?? null;
           } catch {
             /* order_number optional */
           }
@@ -136,8 +165,8 @@ export async function POST(request: Request) {
             html: orderConfirmation({
               orderId,
               orderNumber: orderNumber ?? undefined,
-              total: ord.total_amount,
-              items: ((itemsRes[0]?.r as OrderEmailItem[]) ?? []) as OrderEmailItem[],
+              total: String(ord.total),
+              items: pixelItems,
               customerName: ord.customer_name ?? undefined,
             }),
           });

@@ -2,7 +2,8 @@
 // المحليون أولاً (phasef_reviews_local) ثم ريفيوزات CJ (كاش 6h فـ cf-cj)
 // ?v2=1 → {reviews, meta} · بلا v2 → array (توافق رجعي)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1All } from '@/lib/admin-d1';
 import { fetchCjReviews } from '@/lib/cf-cj';
 
 export const dynamic = 'force-dynamic';
@@ -40,21 +41,44 @@ export async function GET(
     return NextResponse.json({ error: 'Bad product id' }, { status: 400 });
   }
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
-    const rows = await sql.unsafe('SELECT phasef_reviews_local($1) AS r', [pid]);
-    const local = (rows[0]?.r ?? []) as LocalRow[];
+    // المحليون: source='local' (الجديدة) — الصور JSON string في D1 → تفك هنا
+    // (كان phasef_reviews_local — نفس الترتيب: الأحدث أولاً)
+    const rawLocal = await d1All(
+      db,
+      `SELECT id, product_id, author, rating, content, country, images, created_at
+         FROM reviews WHERE product_id = ? AND source = 'local'
+        ORDER BY created_at DESC LIMIT 100`,
+      [pid],
+    );
+    const local: LocalRow[] = rawLocal.map((r) => {
+      let imgs: string[] | null = null;
+      try {
+        const p = typeof r.images === 'string' ? JSON.parse(r.images) : r.images;
+        imgs = Array.isArray(p) ? p.map(String) : null;
+      } catch {
+        imgs = null;
+      }
+      return {
+        id: Number(r.id),
+        product_id: Number(r.product_id),
+        author: String(r.author),
+        rating: Number(r.rating),
+        content: String(r.content ?? ''),
+        country: (r.country as string | null) ?? null,
+        images: imgs,
+        created_at: String(r.created_at ?? ''),
+      };
+    });
 
     // ⭐ [cj-reviews] — ريفيوزات CJ (تدهور صامت — المحليون باقيين يخدمو)
     let cjRows: CjRow[] = [];
     let cjTotal = 0;
     try {
-      const pidRows = await sql.unsafe(
-        'SELECT cj_product_id FROM products WHERE id = $1 LIMIT 1',
-        [pid],
-      );
-      const cjPid = typeof pidRows[0]?.cj_product_id === 'string' ? pidRows[0].cj_product_id : null;
+      const pidRow = await db.prepare('SELECT cj_product_id FROM products WHERE id = ? LIMIT 1').bind(pid).first<{ cj_product_id: string | null }>();
+      const cjPid = typeof pidRow?.cj_product_id === 'string' ? pidRow.cj_product_id : null;
       if (cjPid && !cjPid.startsWith('MANUAL_')) {
         const cj = await fetchCjReviews(cjPid, { size: 50 });
         cjRows = (cj.reviews || []).map((r) => ({

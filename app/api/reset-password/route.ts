@@ -1,11 +1,10 @@
 // POST /api/reset-password — نقل حرفي من الباك القديم (server.js · authLimiter)
 // 400 'Token and new password are required.' · 400 weak password
 // · 400 'Invalid or expired token.' · 200 {message} — الباك كان كيرمي 400 على أي خطأ
-// DB عبر SEC definer: phasef_user_set_password.
-// ملاحظة: الباك القديم كان كيضبط is_verified = true فنفس UPDATE — الـ definer
-//   phasef_user_set_password كيبدل الـ hash فقط (عقد الـ SEC — ما كاينش SQL مباشر هنا).
+// DB عبر D1 (env.DB) — users مباشرة (Phase III) — الUPDATE كيبدل الhash فقط (نفس عقد الdefiner).
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1SetPassword } from '@/lib/d1-user';
 import { getPbJwtSecret, pbVerifyJwt } from '@/lib/pb/pb-jwt';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { genSalt, hash } from 'bcryptjs';
@@ -47,12 +46,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: 'Invalid or expired token.' }, { status: 400 });
     }
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ message: 'Invalid or expired token.' }, { status: 400 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ message: 'Invalid or expired token.' }, { status: 400 });
 
     const salt = await genSalt(10);
     const passwordHash = await hash(String(newPassword), salt);
-    await sql.unsafe('SELECT phasef_user_set_password($1, $2) AS r', [userId, passwordHash]);
+    await d1SetPassword(db, userId, passwordHash);
 
     return NextResponse.json({ message: 'Password reset successfully! You can now log in.' });
   } catch (e) {

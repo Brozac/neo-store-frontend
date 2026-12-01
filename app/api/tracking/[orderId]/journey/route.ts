@@ -2,7 +2,8 @@
 // DB events (shipment_events عبر phasef_journey) + مزامنة حية من CJ (trackInfo)
 // IDOR: orderId + customerEmail — 403 على الاختلاف (نفس الأصلي)
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1First, d1All } from '@/lib/admin-d1';
 import { cjFetch, type Rec } from '@/lib/cf-cj';
 
 export const dynamic = 'force-dynamic';
@@ -29,13 +30,46 @@ export async function GET(
     if (!Number.isInteger(id) || id <= 0) {
       return NextResponse.json({ error: 'Order not found or email mismatch' }, { status: 403 });
     }
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Journey fetch failed' }, { status: 500 });
-    const rows = await sql.unsafe('SELECT phasef_journey($1,$2) AS r', [id, email.trim()]);
-    const ctx = rows[0]?.r as JourneyCtx | null | undefined;
-    if (!ctx || ctx.code !== 'ok') {
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Journey fetch failed' }, { status: 500 });
+
+    // (كان phasef_journey) — IDOR: orderId + email مطابقين وإلا 403
+    const o = await d1First(
+      db,
+      `SELECT id, status, tracking_number, total, order_number, created_at, delivered_at
+         FROM orders WHERE id = ? AND TRIM(LOWER(customer_email)) = TRIM(LOWER(?)) LIMIT 1`,
+      [id, email.trim()],
+    );
+    if (!o) {
       return NextResponse.json({ error: 'Order not found or email mismatch' }, { status: 403 });
     }
+    // الرحلة التاريخية من shipment_events (الويبهوك/الكرون كيكتبوها) — الأحدث أولاً
+    const evRows = await d1All(
+      db,
+      `SELECT event_type, location, description, event_time
+         FROM shipment_events WHERE order_id = ?
+        ORDER BY event_time DESC LIMIT 100`,
+      [id],
+    );
+    const ctx: JourneyCtx = {
+      code: 'ok',
+      order: {
+        id: Number(o.id),
+        status: String(o.status ?? ''),
+        tracking: (o.tracking_number as string) || '',
+        order_number: (o.order_number as string) || null,
+        destination: null, // نفس العقد — اختياري في العرض
+        created_at: String(o.created_at ?? ''),
+      },
+      events: evRows.map((r) => ({
+        type: String(r.event_type ?? 'TRACE'),
+        location: (r.location as string | null) ?? null,
+        description: (r.description as string | null) ?? null,
+        time: String(r.event_time ?? ''),
+      })),
+      eta: null, // الحساب الحي كيتزم من CJ (live) — نفس العقد: اختياري
+      defaultStage: String(o.status ?? ''),
+    } as JourneyCtx;
 
     // مزامنة حية — trackInfo من CJ (تدهور صامت — الرحلة التاريخية كتكمل)
     const events = [...(ctx.events ?? [])];

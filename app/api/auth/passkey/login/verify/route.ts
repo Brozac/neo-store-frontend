@@ -5,7 +5,8 @@
 // · 429 rate limit (10/15m) · 500 سيرفر
 import { NextResponse } from 'next/server';
 import { verifyAuthenticationResponse } from '@simplewebauthn/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { waCredGet, waCredTouch } from '@/lib/d1-webauthn';
 import { getPbRuntime } from '@/lib/pb/pb-env';
 import { pbSignUserJwt } from '@/lib/pb/pb-jwt';
 import {
@@ -15,7 +16,7 @@ import {
   pbJsonBody,
   pbPasskeyAudit,
   pbPasskeyLimitVerify,
-  pbPhasefRow,
+  pbWebauthnUserEmailName,
   pbRpConfig,
   pbTransportsOf,
   pbWarn,
@@ -30,8 +31,8 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ message: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ message: 'Server error' }, { status: 500 });
     const { waitUntil } = await getPbRuntime();
 
     const body = await pbJsonBody(request);
@@ -41,22 +42,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: 'Invalid authentication response.' }, { status: 400 });
     }
 
-    const row = await pbChallengeTake(sql, challenge, 'authentication');
+    const row = await pbChallengeTake(db, challenge, 'authentication');
     if (!row) {
       return NextResponse.json({ message: 'Challenge expired or already used. Please retry.' }, { status: 400 });
     }
 
-    const cred = await pbPhasefRow<{
-      id: string;
-      user_id: number;
-      public_key: string;
-      counter: number;
-      transports: unknown;
-    }>(
-      sql,
-      'SELECT phasef_webauthn_cred_get($1) AS r',
-      [credentialId],
-    );
+    const cred = await waCredGet(db, credentialId);
     // 404 صريح = إشارة معروفة للclient باش يطلق signalUnknownCredential (دليل authentication §38)
     if (!cred) return NextResponse.json({ message: 'Credential not found.' }, { status: 404 });
 
@@ -81,7 +72,7 @@ export async function POST(request: Request) {
     } catch (verifyErr) {
       // counter تراجع = clone suspicion → نفس الرد العام (بلا كشف السبب)
       pbWarn('login/verify challenge', verifyErr);
-      await pbChallengeRestore(sql, row); // B-L12: فشل التحقق ما يهدمش الchallenge
+      await pbChallengeRestore(db, row); // B-L12: فشل التحقق ما يهدمش الchallenge
       return NextResponse.json({ message: 'Invalid credentials' }, { status: 401 });
     }
 
@@ -90,19 +81,15 @@ export async function POST(request: Request) {
     }
 
     const info = verification.authenticationInfo;
-    await sql.unsafe('SELECT phasef_webauthn_cred_touch($1, $2) AS r', [cred.id, info.newCounter || 0]);
+    await waCredTouch(db, cred.id, info.newCounter || 0);
 
-    const user = await pbPhasefRow<{ id: number; name: string; email: string | null }>(
-      sql,
-      'SELECT phasef_webauthn_user_email_name($1) AS r',
-      [cred.user_id],
-    );
+    const user = await pbWebauthnUserEmailName(db, Number(cred.user_id));
     if (!user) return NextResponse.json({ message: 'Credential not found.' }, { status: 404 });
 
     // JWT مطابق تماما لـ/api/login ({id,name} · 7d) — حتى حسابات Google-social كيدخلو هنا
-    const token = await pbSignUserJwt({ id: user.id, name: user.name });
+    const token = await pbSignUserJwt({ id: user.id, name: user.name ?? undefined });
 
-    pbPasskeyAudit(sql, waitUntil, 'PASSKEY_LOGIN', user.id, {
+    pbPasskeyAudit(db, waitUntil, 'PASSKEY_LOGIN', user.id, {
       credentialId: String(cred.id).slice(0, 8) + '…',
       backedUp: info.credentialBackedUp === true,
     });

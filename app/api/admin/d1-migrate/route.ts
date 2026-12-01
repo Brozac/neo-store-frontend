@@ -71,6 +71,83 @@ const CREATE_STATEMENTS = [
   `INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('schema_version', '2')`,
 ];
 
+// ─── Phase III (2026-12-01): داتا الزبائن — auth/passkeys/shipment/heartbeats ───
+// نفس سكيمة لقطة Supabase (download/supa_backup/20261201_0407) بلمسة SQLite:
+// is_verified/backed_up/conditional كـ INTEGER 0/1 · timestamps TEXT datetime('now')
+const PHASE3_CREATE_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT NOT NULL,
+    email           TEXT NOT NULL UNIQUE,
+    password_hash   TEXT,
+    is_verified     INTEGER NOT NULL DEFAULT 0,
+    profile_picture TEXT,
+    provider        TEXT DEFAULT 'email',
+    created_at      TEXT DEFAULT (datetime('now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS webauthn_credentials (
+    id          TEXT PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    public_key  TEXT NOT NULL,
+    counter     INTEGER NOT NULL DEFAULT 0,
+    transports  TEXT NOT NULL DEFAULT '[]',
+    device_type TEXT,
+    backed_up   INTEGER NOT NULL DEFAULT 0,
+    aaguid      TEXT,
+    name        TEXT NOT NULL DEFAULT 'Passkey',
+    created_at  TEXT DEFAULT (datetime('now')),
+    last_used_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_webauthn_user ON webauthn_credentials(user_id)`,
+  `CREATE TABLE IF NOT EXISTS webauthn_challenges (
+    id          TEXT PRIMARY KEY,
+    challenge   TEXT NOT NULL UNIQUE,
+    type        TEXT NOT NULL,
+    user_id     INTEGER,
+    uv          TEXT NOT NULL DEFAULT 'preferred',
+    conditional INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT DEFAULT (datetime('now')),
+    expires_at  TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS shipment_events (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id    INTEGER NOT NULL,
+    event_type  TEXT NOT NULL,
+    status_raw  TEXT,
+    location    TEXT,
+    description TEXT,
+    event_time  TEXT DEFAULT (datetime('now')),
+    created_at  TEXT DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shipment_order ON shipment_events(order_id, event_time)`,
+  `CREATE TABLE IF NOT EXISTS cj_webhook_heartbeat (
+    id        INTEGER PRIMARY KEY,
+    last_at   TEXT NOT NULL,
+    last_type TEXT
+  )`,
+  `INSERT OR IGNORE INTO cj_webhook_heartbeat (id, last_at, last_type) VALUES (1, datetime('now'), 'INIT')`,
+];
+
+const PHASE3_ORDER_COLUMNS: [string, string][] = [
+  ['customer_city', 'TEXT'],
+  ['customer_country', 'TEXT'],
+  ['payment_status', "TEXT DEFAULT 'pending'"],
+  ['payment_ref', 'TEXT'],
+  ['stripe_session_id', 'TEXT'],
+  ['manual_since', 'TEXT'],
+  ['exchange_options', 'TEXT'],
+  ['recovery_email_sent_at', 'TEXT'],
+  ['delivered_at', 'TEXT'],
+  ['shipped_at', 'TEXT'],
+  ['review_token', 'TEXT'],
+  ['review_invited_at', 'TEXT'],
+  ['review_submitted_at', 'TEXT'],
+  ['cogs_data', 'TEXT'],
+  ['track_heal_checked_at', 'TEXT'],
+  ['cj_parent_order_number', "TEXT DEFAULT ''"],
+  ['parent_merged_at', 'TEXT'],
+];
+
 export async function POST(request: Request) {
   const denied = await adminGuard(request);
   if (denied) return denied;
@@ -112,6 +189,38 @@ export async function POST(request: Request) {
     const msg = e instanceof Error ? e.message : String(e);
     if (/duplicate column/i.test(msg)) skipped.push('system_events.order_id');
     else errors.push(`system_events.order_id → ${msg.slice(0, 120)}`);
+  }
+
+  // ─── Phase III: جداول الزبائن ───
+  for (const stmt of PHASE3_CREATE_STATEMENTS) {
+    const label = stmt.replace(/\s+/g, ' ').slice(0, 60);
+    try {
+      await d1Run(db, stmt);
+      applied.push(label);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/already exists/i.test(msg)) skipped.push(label);
+      else errors.push(`${label} → ${msg.slice(0, 120)}`);
+    }
+  }
+
+  // ─── Phase III: أعمدة orders الناقصة (لقطة Supabase كاملة) ───
+  for (const [col, def] of PHASE3_ORDER_COLUMNS) {
+    try {
+      await d1Run(db, `ALTER TABLE orders ADD COLUMN ${col} ${def}`);
+      applied.push(`orders.${col}`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/duplicate column/i.test(msg)) skipped.push(`orders.${col}`);
+      else errors.push(`orders.${col} → ${msg.slice(0, 120)}`);
+    }
+  }
+
+  try {
+    await d1Run(db, `INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('schema_version', '3')`);
+    applied.push('schema_version=3');
+  } catch (e) {
+    errors.push(`schema_version → ${e instanceof Error ? e.message : String(e)}`);
   }
 
   const meta = await d1First(db, `SELECT v FROM d1_meta WHERE k = 'schema_version'`);

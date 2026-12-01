@@ -3,7 +3,7 @@
 // 200 PublicKeyCredentialRequestOptionsJSON · 429 rate limit (30/15m) · 500 سيرفر
 import { NextResponse } from 'next/server';
 import { generateAuthenticationOptions } from '@simplewebauthn/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
 import {
   pbChallengePut,
   pbPasskeyLimitOptions,
@@ -19,8 +19,8 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
     const { rpId } = await pbRpConfig();
 
@@ -31,7 +31,7 @@ export async function POST(request: Request) {
     });
 
     // المستوى ديال UV كيتسجل فالسيرفر — الverify كيفرضو بلا اعتماد على الclient
-    const put = await pbChallengePut(sql, {
+    const put = await pbChallengePut(db, {
       challenge: options.challenge,
       type: 'authentication',
       userId: null,

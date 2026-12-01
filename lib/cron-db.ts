@@ -1,16 +1,20 @@
-// lib/cron-db.ts — phase-abc: عملاء SQL للكرون (خارج getCloudflareContext)
+// lib/cron-db.ts — Phase III: عميل SQL للكرون على D1 (خارج getCloudflareContext)
 // ═══════════════════════════════════════════════════════════════════════
-// 🚨 درس معماري: getCloudflareContext كيخدم فقط داخل تدفق fetch تاع OpenNext.
-//    داخل scheduled() الكونتكس ما كاينش — الـ cron كيتحصل على env مباشرة من
-//    custom-worker.ts. هادا الوحيد اللي كيفتح عملاء postgres من env المعطى:
-//   · openRwSql(env) ← env.RW_DATABASE_URL (سرّ laclarc_rw — موجود حياً)
-//   · openRoSql(env) ← env.HYPERDRIVE?.connectionString → DIRECT_DATABASE_URL fallback
-//     (HYPERDRIVE binding تحيّدت من wrangler.jsonc 2026-11-29 — الكونفيگ 5ccf5cf2
-//      محيّ من الحساب من بعد ترحيل الكاتالوگ لـ D1؛ binding معلّق = مصدر errors مستقبلية)
+// 🚨 درس معماري (مازال صحيح): getCloudflareContext كيخدم فقط داخل تدفق fetch
+//    تاع OpenNext. داخل scheduled() الكونتكس ما كاينش — الـ cron كيتحصل على env
+//    مباشرة من custom-worker.ts. هادا الوحيد اللي كيجيب env.DB من env المعطى.
 //
-// ⚠️ الإغلاق: هنا إغلاق صريح فـ finally مسموح — عكس pb-db (إغلاق مؤجل 8s) —
-//    لأن الـ cron كيجري كل الاستعلامات بالتتابع قبل ما يسد (ما كاينش سباق
-//    waitUntil/طلب). ما تستعملش هاد العملاء فـ routes fetch — استعمل getRwSql.
+// ⚠️ التحجير 2026-12-01 (Phase III): openRwSql/openRoSql كانوا postgres.js على
+//    RW_DATABASE_URL/DIRECT_DATABASE_URL — عهد Supabase/Neon/Hyperdrive الميت
+//    (السرّات اتحذفو من الـ Worker فـ 2b63aee). دابا الجوج = محوّل D1 واحد:
+//    نفس واجهة CronSql (unsafe/end) باش الكرونات تخدم بلا ما تتبدل منطقياً.
+//
+// 🔧 المحوّل PG→SQLite (عبارات الكرون مُراجعة يدوياً كلها):
+//   · $1..$9           → ?
+//   · now() - interval 'X' → datetime('now', '-X')
+//   · now()            → datetime('now')
+//   · ::jsonb/::text[]/::timestamptz/::int/::uuid → حذف
+//   · refresh_category_images() → no-op (proc تاع PG — D1 category_images كتحدث عبر السينك)
 // ═══════════════════════════════════════════════════════════════════════
 
 export interface CronSql {
@@ -18,53 +22,58 @@ export interface CronSql {
   end(opts?: { timeout?: number }): Promise<void>;
 }
 
-async function openSql(cs: string): Promise<CronSql> {
-  const { default: postgres } = await import('postgres');
-  return postgres(cs, {
-    max: 1,
-    prepare: false, // إجباري مع Supavisor + Workers (نفس انضباط db-ro/pb-db)
-    connect_timeout: 15,
-    idle_timeout: 5,
-  }) as unknown as CronSql;
+/** تحويل PG-isms → SQLite للعبارات المُراجعة تاع الكرونات */
+export function pgToSqlite(query: string): string {
+  let q = query;
+  // interval arithmetic أولاً (قبل now() العادية)
+  q = q.replace(/now\(\)\s*-\s*interval\s+'([^']+)'/gi, "datetime('now', '-$1')");
+  q = q.replace(/now\(\)\s*\+\s*interval\s+'([^']+)'/gi, "datetime('now', '+$1')");
+  q = q.replace(/now\(\)/gi, "datetime('now')");
+  // casts تاع PG — حذف
+  q = q.replace(/::(jsonb|text\[\]|timestamptz|int|uuid|bigint|smallint|numeric|text)\b/gi, '');
+  // positional $N → ?
+  q = q.replace(/\$\d+/g, '?');
+  return q;
 }
 
-/** الكتابة — env.RW_DATABASE_URL (سرّ موجود حياً — نفسه pb-db) */
+/** محوّل D1 كواجهة CronSql — للـ routes اللي كتمرر sql لhelpers الكرون */
+export function d1CronSql(db: D1DatabaseLike): CronSql {
+  return makeD1CronSql(db);
+}
+
+function makeD1CronSql(db: D1DatabaseLike): CronSql {
+  return {
+    async unsafe(query: string, params: unknown[] = []): Promise<Record<string, unknown>[]> {
+      const q = pgToSqlite(query);
+      // no-op مُدار: proc تاع PG ماكاينش في SQLite — القراءات الجاية فاضية
+      if (/refresh_category_images\s*\(/i.test(q)) return [];
+      const res = (await db.prepare(q).bind(...params).all<Record<string, unknown>>()) as {
+        results?: Record<string, unknown>[];
+      };
+      return res?.results ?? [];
+    },
+    async end(): Promise<void> {
+      /* no-op — D1 بلا pool */
+    },
+  };
+}
+
+/** env.DB — laclarc-catalog (الاسم openRwSql تاريخي — الكتابة ولى D1 حصراً) */
 export async function openRwSql(env: CfCronEnv): Promise<CronSql | null> {
-  const cs =
-    typeof env.RW_DATABASE_URL === 'string' && env.RW_DATABASE_URL
-      ? env.RW_DATABASE_URL
-      : (typeof process.env.RW_DATABASE_URL === 'string' ? process.env.RW_DATABASE_URL : '');
-  if (!cs) {
-    console.warn('[cron-db] RW_DATABASE_URL missing — write task skipped');
+  const db = (env as unknown as { DB?: D1DatabaseLike }).DB;
+  if (!db || typeof db.prepare !== 'function') {
+    console.warn('[cron-db] env.DB missing — task skipped');
     return null;
   }
-  try {
-    return await openSql(cs);
-  } catch (e) {
-    console.warn('[cron-db] rw open failed:',
-      e instanceof Error ? e.message : e);
-    return null;
-  }
+  return makeD1CronSql(db);
 }
 
-/** القراءة — env.HYPERDRIVE?.connectionString → DIRECT_DATABASE_URL (fallback فعال بعد تحييد الـ binding) */
+/** القراءة — نفس D1 (كان HYPERDRIVE/DIRECT_DATABASE_URL — عهد ميت) */
 export async function openRoSql(env: CfCronEnv): Promise<CronSql | null> {
-  const cs = env.HYPERDRIVE?.connectionString ||
-    (typeof process.env.DIRECT_DATABASE_URL === 'string' ? process.env.DIRECT_DATABASE_URL : '');
-  if (!cs) {
-    console.warn('[cron-db] HYPERDRIVE connectionString missing — read task skipped');
-    return null;
-  }
-  try {
-    return await openSql(cs);
-  } catch (e) {
-    console.warn('[cron-db] ro open failed:',
-      e instanceof Error ? e.message : e);
-    return null;
-  }
+  return openRwSql(env);
 }
 
-/** سجل أحداث موحّد — system_events (نفس الجدول اللي كيستعمله rpc) */
+/** سجل أحداث موحّد — system_events (D1) */
 export async function logSystemEvent(
   sql: CronSql,
   eventType: string,
@@ -75,11 +84,22 @@ export async function logSystemEvent(
   try {
     await sql.unsafe(
       `INSERT INTO system_events (event_type, order_id, details, severity)
-       VALUES ($1, $2, $3::jsonb, $4)`,
+       VALUES (?, ?, ?, ?)`,
       [eventType.slice(0, 120), orderId, JSON.stringify(details), severity],
     );
   } catch (e) {
     console.warn('[cron-db] logSystemEvent failed:',
       e instanceof Error ? e.message : e);
   }
+}
+
+// أنواع بنية دنيا (نفس types/cf-worker.d.ts — بلا اعتماد على workers-types هنا)
+interface D1PreparedStatementLike {
+  bind(...values: unknown[]): {
+    all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+    run(): Promise<unknown>;
+  };
+}
+interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
 }

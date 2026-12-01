@@ -3,7 +3,8 @@
 // 200 {verified:true} · 400 ردود التحقق · 429 rate limit (10/15m) · 500 سيرفر
 import { NextResponse } from 'next/server';
 import { verifyRegistrationResponse } from '@simplewebauthn/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { waCredUpsert } from '@/lib/d1-webauthn';
 import { getPbRuntime } from '@/lib/pb/pb-env';
 import {
   pbB64u,
@@ -15,7 +16,6 @@ import {
   pbPasskeyAuth,
   pbPasskeyLimitVerify,
   pbPasskeyUserId,
-  pbPhasefRow,
   pbRpConfig,
   pbWarn,
   type VerifyRegistrationResponseOpts,
@@ -32,8 +32,8 @@ export async function POST(request: Request) {
   if (limited) return limited;
 
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
     const { waitUntil } = await getPbRuntime();
 
     const body = await pbJsonBody(request);
@@ -42,7 +42,7 @@ export async function POST(request: Request) {
     const challenge = pbExtractChallenge(body);
     if (!challenge) return NextResponse.json({ error: 'Invalid registration response.' }, { status: 400 });
 
-    const row = await pbChallengeTake(sql, challenge, 'registration');
+    const row = await pbChallengeTake(db, challenge, 'registration');
     if (!row) {
       return NextResponse.json({ error: 'Challenge expired or already used. Please retry.' }, { status: 400 });
     }
@@ -65,7 +65,7 @@ export async function POST(request: Request) {
       });
     } catch (verifyErr) {
       pbWarn('register/verify challenge', verifyErr);
-      await pbChallengeRestore(sql, row); // B-L12: فشل التحقق ما يهدمش الchallenge
+      await pbChallengeRestore(db, row); // B-L12: فشل التحقق ما يهدمش الchallenge
       return NextResponse.json({ error: 'Registration verification failed.' }, { status: 400 });
     }
 
@@ -79,28 +79,22 @@ export async function POST(request: Request) {
     const transports = Array.isArray(resBody?.transports) ? (resBody.transports as string[]) : [];
 
     // ON CONFLICT — إعادة تسجيل نفس الcredential كتعوض السجل (نمط SimpleWebAuthn الرسمي)
-    const upsert = await pbPhasefRow<{ ok: boolean }>(
-      sql,
-      'SELECT phasef_webauthn_cred_upsert($1::jsonb) AS r',
-      [
-        JSON.stringify({
-          id: pbB64u(info.credentialID),           // v9: Uint8Array → base64url — مفتاح البحث الوحيد
-          user_id: userId,
-          public_key: pbB64u(info.credentialPublicKey),
-          counter: info.counter || 0,
-          transports,
-          device_type: info.credentialDeviceType || null, // singleDevice | multiDevice
-          backed_up: info.credentialBackedUp === true,
-          aaguid: info.aaguid || null,
-          name: 'Passkey',
-        }),
-      ],
-    );
+    const upsert = await waCredUpsert(db, {
+      id: pbB64u(info.credentialID),           // v9: Uint8Array → base64url — مفتاح البحث الوحيد
+      user_id: userId,
+      public_key: pbB64u(info.credentialPublicKey),
+      counter: info.counter || 0,
+      transports,
+      device_type: info.credentialDeviceType || null, // singleDevice | multiDevice
+      backed_up: info.credentialBackedUp === true,
+      aaguid: info.aaguid || null,
+      name: 'Passkey',
+    });
     if (!upsert || upsert.ok !== true) {
       return NextResponse.json({ error: 'Server error' }, { status: 500 });
     }
 
-    pbPasskeyAudit(sql, waitUntil, 'PASSKEY_REGISTERED', userId, {
+    pbPasskeyAudit(db, waitUntil, 'PASSKEY_REGISTERED', userId, {
       aaguid: info.aaguid || null,
       deviceType: info.credentialDeviceType || null,
       backedUp: info.credentialBackedUp === true,

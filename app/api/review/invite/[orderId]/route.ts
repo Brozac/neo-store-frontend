@@ -1,7 +1,8 @@
 // POST /api/review/invite/[orderId] — Phase F (مرآة الأصلي): token-gated، مرة وحدة
 // ذرياً فالـ SQL (FOR UPDATE + mark consumed) — نفس الردود حرفياً
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1First } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -40,21 +41,67 @@ export async function POST(
   }
 
   try {
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ success: false, error: 'Internal error' }, { status: 500 });
-    const rows = await sql.unsafe('SELECT phasef_review_submit($1,$2,$3,$4,$5) AS r', [
-      id,
-      token,
-      rating,
-      content,
-      images,
-    ]);
-    const v = rows[0]?.r as { ok?: boolean; error?: string; message?: string } | undefined;
-    if (!v || v.ok !== true) {
-      const err = v?.error || 'Link already used or invalid';
-      return NextResponse.json({ success: false, error: err }, { status: 404 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ success: false, error: 'Internal error' }, { status: 500 });
+
+    // (كان phasef_review_submit) — استهلاك ذري للتوكن + INSERT review واحد
+    const o = await d1First(
+      db,
+      `SELECT id, customer_name, status, review_submitted_at, items
+         FROM orders WHERE id = ? AND review_token = ? LIMIT 1`,
+      [id, token],
+    );
+    if (!o) {
+      return NextResponse.json({ success: false, error: 'Link already used or invalid' }, { status: 404 });
     }
-    return NextResponse.json({ success: true, message: v.message });
+    if (o.review_submitted_at) {
+      return NextResponse.json({ success: false, error: 'Review already submitted' }, { status: 404 });
+    }
+    if (!['delivered', 'completed', 'fulfilled'].includes(String(o.status))) {
+      return NextResponse.json({ success: false, error: 'Order not delivered yet' }, { status: 404 });
+    }
+
+    // أول منتج من items JSON — product_id للreview
+    let productId: number | null = null;
+    try {
+      const parsed = typeof o.items === 'string' ? JSON.parse(o.items) : o.items;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const p = parseInt(String((parsed[0] as Record<string, unknown>).id), 10);
+        productId = Number.isInteger(p) && p > 0 ? p : null;
+      }
+    } catch {
+      productId = null;
+    }
+    if (!productId) {
+      return NextResponse.json({ success: false, error: 'Internal error' }, { status: 500 });
+    }
+
+    // الاستهلاك الذري (كان FOR UPDATE + mark consumed) — changes=1 فقط يربح
+    const upd = await db
+      .prepare(
+        "UPDATE orders SET review_submitted_at = datetime('now') WHERE id = ? AND review_token = ? AND review_submitted_at IS NULL",
+      )
+      .bind(id, token)
+      .run();
+    const changes = ((upd as unknown as { meta?: { changes?: number } }).meta?.changes ?? 0) as number;
+    if (changes !== 1) {
+      return NextResponse.json({ success: false, error: 'Link already used or invalid' }, { status: 404 });
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO reviews (product_id, user_id, author, rating, content, country, images, verified_purchase, source)
+         VALUES (?, NULL, ?, ?, ?, 'United States', ?, 1, 'local')`,
+      )
+      .bind(
+        productId,
+        String(o.customer_name ?? 'Customer').slice(0, 100),
+        rating,
+        content.slice(0, 2000),
+        JSON.stringify(images),
+      )
+      .run();
+    return NextResponse.json({ success: true, message: 'Thank you for your review!' });
   } catch (e) {
     console.warn('[pb-review-submit] failed:', e instanceof Error ? e.message : e);
     return NextResponse.json({ success: false, error: 'Internal error' }, { status: 500 });

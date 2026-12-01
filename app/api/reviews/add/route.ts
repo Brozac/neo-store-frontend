@@ -1,6 +1,6 @@
 // POST /api/reviews/add — Phase F (مرآة الأصلي): JWT إجباري + صور Cloudinary فقط
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
 import { pbRequireUser } from '@/lib/pb/pb-user';
 import { pbClientIp } from '@/lib/pb/pb-limiter';
 
@@ -39,15 +39,26 @@ export async function POST(request: Request) {
 
     void pbClientIp(request); // keep import used — limiter exists for future tightening
 
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: 'Server error saving review' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ error: 'Server error saving review' }, { status: 500 });
 
-    const res = await sql.unsafe(
-      'SELECT phasef_review_add($1,$2,$3,$4,$5,$6,$7,$8) AS r',
-      [productId, user.name ?? 'Customer', user.id, rating, content, country, images, true],
-    );
-    const ok = (res[0]?.r as { ok?: boolean } | undefined)?.ok === true;
-    if (!ok) return NextResponse.json({ error: 'Server error saving review' }, { status: 500 });
+    // INSERT مباشر على reviews (كان phasef_review_add) — verified_purchase=1 · source='local'
+    // images: PG كان text[] → D1 JSON string
+    await db
+      .prepare(
+        `INSERT INTO reviews (product_id, user_id, author, rating, content, country, images, verified_purchase, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'local')`,
+      )
+      .bind(
+        productId,
+        user.id,
+        user.name ?? 'Customer',
+        rating,
+        content,
+        country,
+        JSON.stringify(images),
+      )
+      .run();
 
     return NextResponse.json(
       { message: 'Verified review with photos added successfully!' },

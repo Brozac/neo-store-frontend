@@ -5,7 +5,8 @@
 //    الـ API (validators.js ديال SDK الرسمي: limit/page/sortBy/orderBy/dateFrom/dateTo/invoiceId فقط)
 // 🩹 NP-C2: قبل تعليم paid كنتحققو finished/confirmed + order_id مطابق + price_amount مطابق للـ total
 import { NextResponse } from 'next/server';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
+import { d1First } from '@/lib/admin-d1';
 import { pbSecret } from '@/lib/pb/pb-user';
 import { pbFulfillRegularOrder } from '@/lib/pb/pb-fulfill';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
@@ -27,15 +28,22 @@ export async function POST(request: Request) {
 
   try {
     const npKey = await pbSecret('NOWPAYMENTS_API_KEY');
-    const sql = await getRwSql();
-    if (!sql) return NextResponse.json({ success: false, error: 'Failed to verify crypto payment' }, { status: 500 });
+    const db = await getD1();
+    if (!db) return NextResponse.json({ success: false, error: 'Failed to verify crypto payment' }, { status: 500 });
 
-    const ctxRows = await sql.unsafe('SELECT phasef_crypto_context($1) AS r', [orderId]);
-    const ctx = ctxRows[0]?.r as
-      | { id: number; total_amount: number; status: string; payment_method: string }
-      | null
-      | undefined;
-    if (!ctx) return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 });
+    // (كان phasef_crypto_context) — قراءة مباشرة
+    const ctxRow = await d1First(
+      db,
+      'SELECT id, total, status, payment_method FROM orders WHERE id = ? LIMIT 1',
+      [orderId],
+    );
+    if (!ctxRow) return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 });
+    const ctx = {
+      id: Number(ctxRow.id),
+      total_amount: Number(ctxRow.total),
+      status: String(ctxRow.status ?? ''),
+      payment_method: String(ctxRow.payment_method ?? ''),
+    };
 
     const verifiedAmount = parseFloat(String(ctx.total_amount));
 
@@ -55,11 +63,11 @@ export async function POST(request: Request) {
       return respond(ctx.status, true);
     }
 
-    // 🩹 NP-C1: receipt_url كيحمل NP invoice id (كيتسجل عند إنشاء الفاتورة — phasef_crypto_set_receipt)
+    // 🩹 NP-C1: receipt_url كيحمل NP invoice id (كيتسجل عند إنشاء الفاتورة)
     let invoiceId = '';
     try {
-      const rcRows = await sql.unsafe('SELECT receipt_url FROM orders WHERE id = $1', [orderId]);
-      const raw = (rcRows[0]?.receipt_url as unknown) ?? null;
+      const rcRow = await d1First(db, 'SELECT receipt_url FROM orders WHERE id = ? LIMIT 1', [orderId]);
+      const raw = (rcRow?.receipt_url as unknown) ?? null;
       invoiceId = raw == null ? '' : String(raw).trim();
     } catch {
       invoiceId = '';
@@ -88,9 +96,14 @@ export async function POST(request: Request) {
     const isPaid = Boolean(paymentData);
 
     if (isPaid) {
-      // قفل ذري: pending → paid — واحد برك يربح (JIT ولا IPN)
-      const upd = await sql.unsafe('SELECT phasef_crypto_mark_paid($1) AS r', [orderId]);
-      const flipped = (upd[0]?.r as { ok?: boolean } | undefined)?.ok === true;
+      // قفل ذري: pending → paid — واحد برك يربح (JIT ولا IPN) — WHERE status='pending' في SQLite changes
+      const upd = await db
+        .prepare(
+          "UPDATE orders SET status = 'paid', updated_at = datetime('now') WHERE id = ? AND status = 'pending'",
+        )
+        .bind(orderId)
+        .run();
+      const flipped = ((upd as unknown as { meta?: { changes?: number } }).meta?.changes ?? 0) === 1;
       if (flipped) {
         await pbFulfillRegularOrder(orderId); // حجز CJ خلفياً
       }
