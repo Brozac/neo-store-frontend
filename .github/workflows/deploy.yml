@@ -1,0 +1,73 @@
+# ═══════════════════════════════════════════════════════════════════════
+# deploy.yml — ديبلوى laclarc.com (OpenNext → Cloudflare Workers) + migration
+# ═══════════════════════════════════════════════════════════════════════
+# نفس تسلسل المالك (cf:build → deploy) لكن في CI — dispatch فقط (التحكم
+# كيبقى يدوي). بعد الديپلوى: دخول أدمن من secrets → POST /api/admin/d1-migrate
+# (idempotent) باش سكيمة orders/payment_gateways/coupons/reviews تضمن.
+# الشرط: شغّل "Set Admin Secrets" قبل أول ديبلوى — بلاهم الـ login كيقف.
+# ═══════════════════════════════════════════════════════════════════════
+name: Deploy laclarc.com
+
+on:
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: deploy-laclarc
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build OpenNext bundle (CF_SLIM)
+        run: npm run cf:build
+
+      - name: Deploy to Cloudflare Workers
+        run: npx opennextjs-cloudflare deploy
+
+      - name: Post-deploy — apply D1 admin schema (idempotent)
+        env:
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sleep 5
+          PAYLOAD=$(jq -n --arg e "$ADMIN_EMAIL" --arg p "$ADMIN_PASSWORD" '{email:$e,password:$p}')
+          LOGIN_HTTP=$(curl -sS -o /tmp/login.json -w '%{http_code}' \
+            -c /tmp/cookies.txt \
+            -H 'Content-Type: application/json' -H 'Origin: https://laclarc.com' \
+            -d "$PAYLOAD" https://laclarc.com/api/admin/login || echo 000)
+          echo "login → HTTP $LOGIN_HTTP (body masked)"
+          if [ "$LOGIN_HTTP" != "200" ]; then
+            echo "::warning::admin login failed — d1-migrate skipped (شغّل Set Admin Secrets ثم عاود)"
+            exit 0
+          fi
+          MIGRATE_HTTP=$(curl -sS -o /tmp/migrate.json -w '%{http_code}' \
+            -b /tmp/cookies.txt -X POST \
+            -H 'Origin: https://laclarc.com' \
+            https://laclarc.com/api/admin/d1-migrate || echo 000)
+          echo "d1-migrate → HTTP $MIGRATE_HTTP"
+          cat /tmp/migrate.json || true
+
+      - name: Smoke — store alive
+        run: |
+          for p in "/" "/api/products?limit=1" "/api/categories"; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 "https://laclarc.com$p")
+            echo "$p → HTTP $code"
+          done

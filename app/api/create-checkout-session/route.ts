@@ -1,24 +1,31 @@
-// POST /api/create-checkout-session — Phase B (proxy → fallback bank-grade)
+// POST /api/create-checkout-session — Phase II (proxy → fallback: D1 أصلي)
 // ═══════════════════════════════════════════════════════════════════════
-// نقل حرفي من server.js (المسار الملك الوحيد) مع Tenet #1:
-//   الأسعار من DB حصراً — قيمة الكلاينت ($0.01 تلاعب) كتتجاهل تماماً.
-// الـ fallback كيخدم بدور laclarc_rw (صلاحيات مضيقة بالعمود — بلا DELETE).
-// CJ live bridge + الإيميلات كيبقاو على Render (Reconcile كيلقط بعد الرجوع).
+// هجرة الشيكاوت لـ D1 (التحجير 2026-12-01 — P0: orders واقفين على 0):
+//   · الأسعار من D1 حصراً (Tenet #1) — نفس معادلة التسعير v3.1
+//   · الطلب كيتسجل في orders (D1) + البنود JSON في orders.items
+//   · الكوبون fail-closed + حجز ذري · العجلة ≤15% · نفس خطوات Stripe حرفياً
+//   · فشل Stripe → pending كيتلغى ذرياً (لا يتيم فالـ Reconcile)
+// CJ live bridge + الإيميلات: rpc (Reconcile كيلقط بعد الرجوع) — ما تبدلش.
 // ═══════════════════════════════════════════════════════════════════════
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
 import { getPbRuntime, pbVar } from '@/lib/pb/pb-env';
 import { getPbJwtSecret, pbVerifyJwt } from '@/lib/pb/pb-jwt';
 import { stripeCreateCheckoutSession } from '@/lib/pb/pb-stripe';
 import {
-  pbPrepareSecureItems,
-  pbApplyCouponToTotal,
-  pbGetOrCreateStripeCoupon,
-  PB_ALL_WORLD_COUNTRIES,
   pbExtractToken,
   pbCsrfOk,
+  PB_ALL_WORLD_COUNTRIES,
 } from '@/lib/pb/pb-secure-checkout';
+import {
+  d1PrepareSecureItems,
+  d1ApplyCouponToTotal,
+  d1GetOrCreateStripeCoupon,
+  d1ResolveLivePid,
+  d1AllowedCountries,
+} from '@/lib/d1-checkout';
+import { d1Run, d1First } from '@/lib/admin-d1';
 import { pbRateLimit, pbClientIp, PB_LIMITS, PB_LIMIT_MESSAGES } from '@/lib/pb/pb-limiter';
 import { writeAnalyticsEvent } from '@/lib/analytics';
 
@@ -30,13 +37,13 @@ export async function POST(request: Request) {
   // البودي مرة وحدة — stream كيتستهلك (الـ proxy والـ fallback كيتقاسموه)
   const rawBody = await request.text().catch(() => '');
 
-  // 1) proxy — Render حي = نفس السلوك حرفياً (حتى live bridge ديال CJ)
+  // 1) proxy — معطّل افتراضياً (PB_BACKEND_URL='' → null فوري — صفر hops ميتة)
   const proxied = await pbProxy(request, '/api/create-checkout-session', rawBody, 15000);
   if (proxied) return proxied;
 
-  // 2) fallback أصلي — Stripe + Supabase نيشان
+  // 2) fallback أصلي — Stripe + D1 نيشان (الماستر الوحيد على الحافة)
   let orderId: number | null = null;
-  let sql: Awaited<ReturnType<typeof getRwSql>> = null;
+  let db: Awaited<ReturnType<typeof getD1>> = null;
   try {
     if (!pbRateLimit(`checkout:${pbClientIp(request)}`, PB_LIMITS.checkout.max, PB_LIMITS.checkout.windowMs)) {
       return NextResponse.json({ error: PB_LIMIT_MESSAGES.checkout }, { status: 429 });
@@ -46,8 +53,8 @@ export async function POST(request: Request) {
     const stripeSecret = pbVar(env, 'STRIPE_SECRET_KEY');
     if (!stripeSecret) return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
 
-    sql = await getRwSql();
-    if (!sql) return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
+    db = await getD1();
+    if (!db) return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
 
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody || '{}') as Record<string, unknown>; } catch { body = {}; }
@@ -63,28 +70,22 @@ export async function POST(request: Request) {
         : pbVar(env, 'FRONTEND_URL') || 'https://laclarc.com';
     baseUrl = baseUrl.replace(/\/+$/, '');
 
-    // 🌍 live_pid → محاولة مطابقة محلية بـ cj_product_id (بلا CJ calls هنا —
-    //   الاستيراد الفعلي كيبقى لما Render يرجع)
+    // 🌍 live_pid → محاولة مطابقة محلية بـ cj_product_id (بلا CJ calls هنا)
     let items: unknown = clientItems;
     if (Array.isArray(clientItems)) {
       items = await Promise.all(
         (clientItems as Record<string, unknown>[]).map(async (item) => {
-          if (item?.live_pid && sql) {
-            try {
-              const found = await sql.unsafe(
-                'SELECT id FROM products WHERE cj_product_id = $1 LIMIT 1',
-                [String(item.live_pid).trim().slice(0, 100)],
-              );
-              if (found.length > 0) return { ...item, id: Number(found[0].id), live_pid: undefined };
-            } catch { /* نكمل بالـ id الأصلي */ }
+          if (item?.live_pid) {
+            const resolved = await d1ResolveLivePid(db as NonNullable<typeof db>, String(item.live_pid));
+            if (resolved) return { ...item, id: resolved, live_pid: undefined };
           }
           return item;
         }),
       );
     }
 
-    // ─── الأسعار من DB فقط (Tenet #1) ───
-    const { secureItems, serverTotal } = await pbPrepareSecureItems(sql, items);
+    // ─── الأسعار من D1 فقط (Tenet #1) ───
+    const { secureItems, serverTotal } = await d1PrepareSecureItems(db, items);
 
     // ─── المستخدم الاختياري (attribution) — JWT بنفس سر الباك ───
     let userId: number | null = null;
@@ -103,26 +104,27 @@ export async function POST(request: Request) {
     const utmCampaign = utm?.utm_campaign ? String(utm.utm_campaign).slice(0, 150) : null;
     const clickId = utm?.click_id ? String(utm.click_id).slice(0, 255) : null;
 
-    // ─── تسجيل الطلب (مرة واحدة) ───
-    const orderRows = await sql.unsafe(
-      `INSERT INTO orders (customer_name, customer_email, shipping_address, total_amount, status,
-         user_id, payment_method, utm_source, utm_medium, utm_campaign, click_id)
-       VALUES ($1, $2, $3, $4, $5, $6, 'Stripe', $7, $8, $9, $10) RETURNING id`,
-      ['Pending Customer', 'pending@laclarc.com', 'Pending', serverTotal, 'pending',
-       userId, utmSource, utmMedium, utmCampaign, clickId],
+    // ─── تسجيل الطلب (مرة واحدة) — orders.items = JSON (سكيمة D1 phase-3) ───
+    const pendingItems = JSON.stringify(
+      secureItems.map((i) => ({ id: i.id, title: i.title, image_url: i.image_url, price: i.price, quantity: i.quantity, vid: i.vid })),
     );
-    orderId = Number(orderRows[0].id);
-
-    for (const item of secureItems) {
-      await sql.unsafe(
-        'INSERT INTO order_items (order_id, product_id, quantity, price_at_purchase, vid) VALUES ($1, $2, $3, $4, $5)',
-        [orderId, item.id, item.quantity, item.price, item.vid],
-      );
-    }
+    const orderRow = await d1First(
+      db,
+      `INSERT INTO orders (customer_name, customer_email, shipping_address, total, status,
+         payment_method, currency, items, user_id, utm_source, utm_medium, utm_campaign, click_id,
+         created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'Stripe', 'USD', ?, ?, ?, ?, ?, ?,
+         datetime('now'), datetime('now'))
+       RETURNING id`,
+      ['Pending Customer', 'pending@laclarc.com', 'Pending', serverTotal, 'pending',
+       pendingItems, userId, utmSource, utmMedium, utmCampaign, clickId],
+    );
+    if (!orderRow) return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
+    orderId = Number(orderRow.id);
 
     // ─── الكوبون عبر الـ Helper الموحد (fail-closed + حجز ذري) ───
     const { applied: couponApplied, discount: couponDiscount, clamped, coupon: couponRow } =
-      await pbApplyCouponToTotal(sql, couponCode, serverTotal);
+      await d1ApplyCouponToTotal(db, couponCode, serverTotal);
 
     const stripeDiscounts: Record<string, unknown>[] = [];
     if (couponApplied && couponRow) {
@@ -131,7 +133,7 @@ export async function POST(request: Request) {
       const couponData = useNativePercent
         ? { percent_off: parseFloat(String(couponRow.discount_value)), duration: 'once' }
         : { amount_off: Math.round(couponDiscount * 100), currency: 'usd', duration: 'once' };
-      const couponId = await pbGetOrCreateStripeCoupon(sql, stripeSecret, waitUntil, couponData);
+      const couponId = await d1GetOrCreateStripeCoupon(db, stripeSecret, waitUntil, couponData);
       if (couponId) stripeDiscounts.push({ coupon: couponId });
     }
 
@@ -151,24 +153,16 @@ export async function POST(request: Request) {
     if (wheelPct > 0) {
       const wheelOff = Math.round(((serverTotal * wheelPct) / 100) * 100);
       if (wheelOff > 0) {
-        const couponId = await pbGetOrCreateStripeCoupon(
-          sql, stripeSecret, waitUntil,
+        const couponId = await d1GetOrCreateStripeCoupon(
+          db, stripeSecret, waitUntil,
           { amount_off: wheelOff, currency: 'usd', duration: 'once' },
         );
         if (couponId) stripeDiscounts.push({ coupon: couponId });
       }
     }
 
-    // ─── الدول المسموحة — من shipping_matrix (fallback: الكل) ───
-    let allowedCountries: string[] = PB_ALL_WORLD_COUNTRIES;
-    try {
-      const supported = await sql.unsafe(
-        'SELECT country_code FROM shipping_matrix WHERE is_supported = true',
-      );
-      if (supported.length > 0) allowedCountries = supported.map((r) => String(r.country_code));
-    } catch {
-      console.warn('[pb] shipping_matrix unavailable — fallback ALL_WORLD_COUNTRIES');
-    }
+    // ─── الدول المسموحة — shipping_matrix ما كاينش في D1 → fallback الكل ───
+    const allowedCountries: string[] = d1AllowedCountries() || PB_ALL_WORLD_COUNTRIES;
 
     // ─── Stripe session — نفس الـ params بالضبط ───
     const session = await stripeCreateCheckoutSession(stripeSecret, {
@@ -210,16 +204,18 @@ export async function POST(request: Request) {
       throw new Error(`stripe ${session.status}`);
     }
 
-    await sql.unsafe('UPDATE orders SET stripe_session_id = $1 WHERE id = $2', [session.json.id, orderId]);
+    // stripe_session_id ما كاينش في سكيمة D1 — الربط عبر metadata.orderId (عقد verify)
     // 🆕 phase-abc — analytics (checkout_start → STORE_ANALYTICS، بلا DB) — صمت عند الفشل
     void writeAnalyticsEvent('checkout_start', { productId: orderId });
     return NextResponse.json({ url: session.json.url });
   } catch (e) {
     // 🧹 فشل Stripe → pending كيتلغى ذرياً (لا يتيم فالـ Reconcile)
-    if (orderId && sql) {
-      await sql
-        .unsafe("UPDATE orders SET status = 'cancelled' WHERE id = $1 AND status = 'pending'", [orderId])
-        .catch(() => {});
+    if (orderId && db) {
+      await d1Run(
+        db,
+        "UPDATE orders SET status = 'cancelled', updated_at = datetime('now') WHERE id = ? AND status = 'pending'",
+        [orderId],
+      ).catch(() => {});
     }
     console.warn('[pb] create-checkout-session failed:', e instanceof Error ? e.message : e);
     // الرسالة masked — لا تسريب تفاصيل Stripe (نفس الباك FIX-ERR)

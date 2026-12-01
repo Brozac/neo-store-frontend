@@ -1,18 +1,18 @@
-// POST /api/payment/verify-session — Phase B (proxy → fallback: JIT Stripe verifier)
+// POST /api/payment/verify-session — Phase II (proxy → fallback: JIT Stripe verifier — D1)
 // ═══════════════════════════════════════════════════════════════════════
-// نقل حرفي من server.js — الجولة الذهبية:
+// الجولة الذهبية على laclarc-catalog:
 //   Stripe retrieve → metadata.orderId → payment_status=paid → قفل ذري
 //   pending→paid (واحد برك من JIT/Webhook/Reconcile كيربح) → رد فوري.
-// CJ + الإيميلات: كيتأجلو لرجوع Render (Reconcile كيلقط paid بلا
-// cj_order_number) — الزائر كيشوف التأكيد فالموقع مباشرة.
+// CJ + الإيميلات: rpc (Reconcile كيلقط paid بلا cj_order_number).
 // ═══════════════════════════════════════════════════════════════════════
 import { NextResponse } from 'next/server';
 import { pbProxy } from '@/lib/pb/pb-proxy';
-import { getRwSql } from '@/lib/pb/pb-db';
+import { getD1 } from '@/lib/d1';
 import { getPbRuntime, pbVar } from '@/lib/pb/pb-env';
 import { stripeRetrieveCheckoutSession } from '@/lib/pb/pb-stripe';
 import { pbNormalizeEmail } from '@/lib/pb/pb-secure-checkout';
 import { pbFulfillRegularOrder } from '@/lib/pb/pb-fulfill';
+import { d1Run, d1First } from '@/lib/admin-d1';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,11 +20,11 @@ export async function POST(request: Request) {
   // البودي مرة وحدة — stream كيتستهلك
   const rawBody = await request.text().catch(() => '');
 
-  // 1) proxy — Render حي = نفس السلوك حرفياً (+ CJ فوري من عندو)
+  // 1) proxy — معطّل افتراضياً (عقد محفوظ)
   const proxied = await pbProxy(request, '/api/payment/verify-session', rawBody, 15000);
   if (proxied) return proxied;
 
-  // 2) fallback أصلي — Stripe REST + قفل ذري فالـ DB
+  // 2) fallback أصلي — Stripe REST + قفل ذري في D1
   try {
     let body: Record<string, unknown> = {};
     try { body = JSON.parse(rawBody || '{}') as Record<string, unknown>; } catch { body = {}; }
@@ -88,46 +88,45 @@ export async function POST(request: Request) {
       : JSON.stringify({ line1: 'Online Store Purchase', country: 'US' });
     const paidAmount = Number(session.amount_total) / 100;
 
-    const sql = await getRwSql();
-    if (!sql) {
+    const db = await getD1();
+    if (!db) {
       return NextResponse.json({ success: false, error: 'Failed to verify payment with Stripe' }, { status: 500 });
     }
 
     // 3) قفل ذري: pending → paid — واحد فقط كيربح (JIT ولا Webhook ولا Reconcile)
-    const updateRes = await sql.unsafe(
+    const flipRow = await d1First(
+      db,
       `UPDATE orders
-       SET customer_name = $1, customer_email = $2, customer_phone = $3,
-           shipping_address = $4, total_amount = $5, payment_method = 'Stripe',
-           status = 'paid'
-       WHERE id = $6 AND status = 'pending'
-       RETURNING id`,
+        SET customer_name = ?, customer_email = ?, customer_phone = ?,
+            shipping_address = ?, total = ?, payment_method = 'Stripe',
+            status = 'paid', updated_at = datetime('now')
+      WHERE id = ? AND status = 'pending'
+      RETURNING id`,
       [customerName, customerEmail, customerPhone, shippingAddress, paidAmount, orderId],
     );
+    const flipped = !!flipRow;
 
-    const orderRes = await sql.unsafe('SELECT * FROM orders WHERE id = $1', [orderId]);
-    const fullOrder = orderRes[0];
+    const fullOrder = await d1First(db, 'SELECT * FROM orders WHERE id = ?', [orderId]);
     if (!fullOrder) {
       // metadata يشير لطلب ماشي موجود (session قديم/test) — رد نظيف
       return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 });
     }
 
-    // 🆕 Phase F — إغلاق الدائرة: الحجز العادي للطلبات على rpc (Reconcile E10)
-    //   كيتطلق فقط عند الـ flip الفعلي (pending → paid) — rpc هو المرسل الوحيد
-    //   لإيميل التأكيد + cron sweep كيغطي أي فوات.
-    if (updateRes.length > 0) {
+    // 🆕 Phase F — إغلاق الدائرة: الحجز العادي (rpc = CJ + إيميلات — Reconcile E10)
+    //   كيتطلق فقط عند الـ flip الفعلي (pending → paid)
+    if (flipped) {
       void pbFulfillRegularOrder(orderId);
     }
 
-    const itemsRes = await sql.unsafe(
-      `SELECT oi.*, p.title, p.image_url
-       FROM order_items oi
-       LEFT JOIN products p ON oi.product_id = p.id
-       WHERE oi.order_id = $1`,
-      [orderId],
-    );
+    // items من orders.items (JSON) — بنود الشيكاوت المخزنة وقت الإنشاء
+    let storedItems: Record<string, unknown>[] = [];
+    try {
+      const parsed = JSON.parse(String(fullOrder.items ?? '[]'));
+      if (Array.isArray(parsed)) storedItems = parsed as Record<string, unknown>[];
+    } catch { storedItems = []; }
 
-    if (updateRes.length > 0) {
-      console.log(`[pb-jit] order #${orderId} verified with Stripe → paid (CJ/email → Render Reconcile)`);
+    if (flipped) {
+      console.log(`[pb-jit] order #${orderId} verified with Stripe → paid (CJ/email → rpc Reconcile)`);
     } else {
       console.log(`[pb-jit] order #${orderId} already locked/processed`);
     }
@@ -136,12 +135,12 @@ export async function POST(request: Request) {
     return NextResponse.json({
       success: true,
       verified: true,
-      orderId: fullOrder.id,
+      orderId: Number(fullOrder.id),
       amount: paidAmount,
       currency: String(session.currency || 'USD').toUpperCase() || 'USD',
       customerEmail: fullOrder.customer_email,
       status: fullOrder.status,
-      items: itemsRes.map((i) => ({ productId: Number(i.product_id), quantity: Number(i.quantity) })),
+      items: storedItems.map((i) => ({ productId: Number(i.id ?? 0), quantity: Number(i.quantity ?? 0) })),
     });
   } catch (e) {
     console.warn('[pb] verify-session failed:', e instanceof Error ? e.message : e);
