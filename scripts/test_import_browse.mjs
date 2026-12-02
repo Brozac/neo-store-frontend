@@ -178,6 +178,61 @@ if (!reviewedPid) { console.error('FATAL: no candidate pid'); process.exit(1); }
   );
 }
 
+// ═══ 6c. auto target — preview with category:'auto' (owner 3 Dec: products land in
+//     their own place automatically). Every mapped card must carry a target with a
+//     valid slug; browse-sourced products must resolve via the exact CJ category
+//     map (cj-map) — live-probed: /product/query detail carries the leaf UUID. ═══
+let autoTargetsSeen = 0;
+{
+  const r = await api('/api/admin/import-cj', {
+    method: 'POST',
+    body: { mode: 'preview', lines: candidates.slice(0, 3), gates: 'none', category: 'auto' },
+  });
+  const rs = Array.isArray(r.json?.results) ? r.json.results : [];
+  const previews = rs.filter((x) => x.status === 'preview');
+  autoTargetsSeen = previews.filter((x) => x.target?.method === 'cj-map').length;
+  const slugOk = previews.every((x) => /^[a-z0-9-]{1,80}$/.test(String(x.target?.slug || '')));
+  const methodOk = previews.every((x) => ['cj-map', 'keyword', 'fallback'].includes(x.target?.method));
+  const ok = r.status === 200 && r.json?.category === 'auto' && previews.length >= 1 && slugOk && methodOk && autoTargetsSeen >= 1;
+  const byMethod = previews.reduce((m, x) => m.set(x.target.method, (m.get(x.target.method) || 0) + 1), new Map());
+  check(
+    "POST preview category='auto' → targets resolved (cj-map authoritative)",
+    ok,
+    ok ? `previews=${previews.length} · methods=${[...byMethod].map(([k, v]) => `${k}:${v}`).join(' ')} · first→${previews[0]?.target?.slug}` : `HTTP ${r.status} · category=${r.json?.category} · ${JSON.stringify(rs[0]).slice(0, 140)}`,
+  );
+}
+
+// ═══ 6d. auto target restricted to the browsed leaf — browse flow sends its leaf
+//     as candidates + fallback: placement must stay inside the browsed branch. ═══
+{
+  const r = await api('/api/admin/import-cj', {
+    method: 'POST',
+    body: {
+      mode: 'preview',
+      lines: candidates.slice(0, 2),
+      gates: 'none',
+      category: 'auto',
+      autoCandidates: leaf.slug,
+      autoFallback: leaf.slug,
+    },
+  });
+  const rs = Array.isArray(r.json?.results) ? r.json.results : [];
+  const previews = rs.filter((x) => x.status === 'preview');
+  const ok = r.status === 200 && previews.length >= 1 && previews.every((x) => x.target?.slug === leaf.slug);
+  check(
+    'auto + autoCandidates=[leaf] → placement stays in the browsed leaf',
+    ok,
+    ok ? `previews=${previews.length} · all→${leaf.slug}` : `HTTP ${r.status} · targets=${JSON.stringify(previews.map((x) => x.target?.slug))}`,
+  );
+}
+{
+  const r = await api('/api/admin/import-cj', {
+    method: 'POST',
+    body: { mode: 'preview', lines: candidates.slice(0, 1), gates: 'none', category: 'auto', autoCandidates: 'no-such-cat-xyz' },
+  });
+  check('auto + unknown autoCandidates slug → 400 bad_category', r.status === 400 && r.json?.error === 'bad_category', `HTTP ${r.status}`);
+}
+
 // ═══ 7. commit from browse (walk candidates until one lands) ═══
 let bandId = null;
 let committedPid = null;
@@ -197,6 +252,43 @@ let committedPid = null;
     console.log(`  · skip ${pid.slice(0, 8)}… (${item?.status || `HTTP ${r.status}`}${item?.reason ? `:${item.reason}` : ''})`);
   }
   check('at least one browse pid landed in the band', bandId !== null, `bandId=${bandId}`);
+}
+
+// ═══ 7b. auto commit — the owner requirement measured end-to-end: a product
+//     imported with category:'auto' must land EXACTLY where the engine decided. ═══
+let autoBandId = null;
+let autoTargetSlug = null;
+{
+  for (const pid of candidates.slice(0, 5)) {
+    const r = await api('/api/admin/import-cj', {
+      method: 'POST',
+      body: { mode: 'commit', lines: [pid], gates: 'none', category: 'auto' },
+    });
+    const item = r.json?.results?.[0];
+    if (r.status === 200 && item?.status === 'imported' && item?.target?.slug) {
+      autoBandId = Number(item.id);
+      autoTargetSlug = item.target.slug;
+      check(
+        'commit category=auto → imported + target decided',
+        true,
+        `pid=${pid.slice(0, 6)}… id=${autoBandId} · → ${autoTargetSlug} (${item.target.method}) · autoMethods=${JSON.stringify(r.json.autoMethods)}`,
+      );
+      break;
+    }
+    console.log(`  · skip ${pid.slice(0, 8)}… (${item?.status || `HTTP ${r.status}`}${item?.reason ? `:${item.reason}` : ''})`);
+  }
+  check('auto commit landed in the band', autoBandId !== null, `autoBandId=${autoBandId}`);
+}
+if (autoBandId && autoTargetSlug) {
+  const res = await fetch(`${BASE}/api/products/${autoBandId}?cb=${Date.now()}`);
+  const j = await res.json().catch(() => null);
+  const p = j?.product ?? j ?? {};
+  const ok = res.status === 200 && String(p.category) === autoTargetSlug;
+  check(
+    'GET /api/products/{autoBandId} → category === decided target (zero manual picking)',
+    ok,
+    ok ? `category=${p.category} · target=${autoTargetSlug} · price=${p.price}` : `HTTP ${res.status} · category=${p.category} · expected=${autoTargetSlug}`,
+  );
 }
 
 // ═══ 8. product live on the edge ═══
@@ -224,11 +316,12 @@ if (bandId) {
 }
 
 // ═══ 10. cleanup — real DELETE via d1-realtime-sync ═══
-if (bandId) {
-  const r = await api('/api/admin/d1-realtime-sync', { method: 'POST', pw: true, body: { op: 'DELETE', id: bandId } });
-  check('DELETE via d1-realtime-sync → existed', r.status === 200 && r.json?.ok === true, `HTTP ${r.status} ${JSON.stringify(r.json).slice(0, 100)}`);
-  const res = await fetch(`${BASE}/api/products/${bandId}?cb=${Date.now()}`);
-  check('after cleanup → 404 (cache-buster)', res.status === 404, `HTTP ${res.status}`);
+for (const [label, id] of [['manual', bandId], ['auto', autoBandId]]) {
+  if (!id) continue;
+  const r = await api('/api/admin/d1-realtime-sync', { method: 'POST', pw: true, body: { op: 'DELETE', id } });
+  check(`DELETE (${label}) via d1-realtime-sync → existed`, r.status === 200 && r.json?.ok === true, `HTTP ${r.status} ${JSON.stringify(r.json).slice(0, 100)}`);
+  const res = await fetch(`${BASE}/api/products/${id}?cb=${Date.now()}`);
+  check(`after cleanup (${label}) → 404 (cache-buster)`, res.status === 404, `HTTP ${res.status}`);
 }
 {
   const r = await api('/api/admin/import-cj?count=band', { pw: true });

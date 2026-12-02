@@ -36,6 +36,11 @@ import {
   isGatePreset,
   applyQualityGates,
   fetchCjCommentsTotal,
+  buildAutoIndex,
+  resolveAutoTarget,
+  type AutoIndex,
+  type AutoTarget,
+  type CatLeafRow,
 } from '@/lib/import-cj';
 
 export const dynamic = 'force-dynamic';
@@ -73,6 +78,8 @@ interface ImportResultItem {
   cjSellPrice?: number;
   error?: string;
   reason?: string;
+  /** Auto placement (category:'auto') — where the product lands and why. */
+  target?: AutoTarget;
 }
 
 export async function POST(request: Request) {
@@ -83,7 +90,15 @@ export async function POST(request: Request) {
   if (!db) return bad('D1 binding missing', 503);
 
   const body = (await request.json().catch(() => null)) as
-    | { mode?: string; lines?: unknown; category?: unknown; max?: unknown; gates?: unknown }
+    | {
+        mode?: string;
+        lines?: unknown;
+        category?: unknown;
+        max?: unknown;
+        gates?: unknown;
+        autoCandidates?: unknown;
+        autoFallback?: unknown;
+      }
     | null;
   if (!body) return bad('invalid json body');
 
@@ -94,10 +109,13 @@ export async function POST(request: Request) {
   if (!isGatePreset(body.gates ?? 'none')) return bad('gates must be premium | standard | none');
   const gates = GATE_PRESETS[(body.gates ?? 'none') as keyof typeof GATE_PRESETS];
 
-  // الفئة: اختيارية — إلا توفرت كتتحقق من categories (نفس قاعدة update-category)؛
-  // بلا اختيار → 'other' (نفس سلوك add-product والـ CLI).
-  const category = String(body.category ?? '').toLowerCase().trim() || DEFAULT_CATEGORY;
-  if (category !== DEFAULT_CATEGORY) {
+  // الفئة: explicit slug → كتتحقق (نفس قاعدة update-category) · 'auto' → كل منتوج
+  // كيمشي لبلاصتو وحدو (cj-map → keyword → fallback) · خاوية → 'other' (عقد قديم
+  // باقي كيفما كان — الـ CLI والاختبارات القديمة ما كيتحركوش).
+  const rawCategory = String(body.category ?? '').toLowerCase().trim();
+  const autoMode = rawCategory === 'auto';
+  const category = autoMode ? DEFAULT_CATEGORY : rawCategory || DEFAULT_CATEGORY;
+  if (!autoMode && category !== DEFAULT_CATEGORY) {
     if (!isValidCategorySlug(category)) return bad('bad_category');
     const cat = await db.prepare('SELECT id FROM categories WHERE slug = ? LIMIT 1').bind(category).first();
     if (!cat) return bad('bad_category');
@@ -108,9 +126,57 @@ export async function POST(request: Request) {
   const { jobs, rejected } = parseLinkLines(lines, maxReq);
   if (!jobs.length) {
     return NextResponse.json({
-      ok: true, mode, category, parsed: 0, rejected, results: [] as ImportResultItem[],
+      ok: true, mode, category: autoMode ? 'auto' : category, parsed: 0, rejected,
+      results: [] as ImportResultItem[],
       note: 'No valid lines — format: CJ link / pid / UUID / "pid | price"',
     });
+  }
+
+  // ── auto-target setup (category:'auto') — index once per request ──
+  // candidates: CSV slugs خياريين — كيحصرو القرار فمجموعة معروفة (تصفح فرع كامل
+  // كيصيفط أوراق الفرع — كل منتوج يمشي فورقته داخل الفرع) · fallback: slug مضمون
+  // (ورقة/فرع التصفح، ولا 'other' للروابط). الجميع كيتحقق من categories فسؤال واحد.
+  let autoIndex: AutoIndex | null = null;
+  let autoCandidates: Set<string> | null = null;
+  let autoFallback = '';
+  let autoFallbackName = '';
+  if (autoMode) {
+    const cands = String(body.autoCandidates ?? '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s && isValidCategorySlug(s));
+    const fb = String(body.autoFallback ?? '').toLowerCase().trim();
+    if (fb && !isValidCategorySlug(fb)) return bad('bad_category');
+    const slugs = [...new Set([...cands, ...(fb ? [fb] : [])])].slice(0, 41);
+    if (slugs.length) {
+      const found = await d1All(
+        db,
+        `SELECT slug, name FROM categories WHERE slug IN (${slugs.map(() => '?').join(',')})`,
+        slugs,
+      );
+      const nameBySlug = new Map(found.map((r) => [String(r.slug), String(r.name)]));
+      const missing = slugs.filter((s) => !nameBySlug.has(s));
+      if (missing.length) return bad('bad_category');
+      if (cands.length) {
+        autoCandidates = new Set(cands);
+        autoFallback = fb;
+        autoFallbackName = fb ? (nameBySlug.get(fb) ?? 'Other') : '';
+      } else if (fb) {
+        // fallback وحدو — يبقى slug مضمون بلا تقييد القرار
+        autoFallback = fb;
+        autoFallbackName = nameBySlug.get(fb) ?? 'Other';
+      }
+    }
+    const leafRows = (await d1All(
+      db,
+      `SELECT c.slug AS slug, c.name AS name, c.cj_category_id AS cjCategoryId,
+              p.name AS parentName, p.slug AS parentSlug, gp.name AS gpName
+         FROM categories c
+         LEFT JOIN categories p ON c.parent_id = p.id
+         LEFT JOIN categories gp ON p.parent_id = gp.id
+        WHERE c.cj_category_id IS NOT NULL`,
+    )) as unknown as CatLeafRow[];
+    autoIndex = buildAutoIndex(leafRows);
   }
 
   // المكررون بالـ cj_product_id — سؤال واحد على الدفعة كاملة (سقف 40 < حد D1 params)
@@ -136,6 +202,7 @@ export async function POST(request: Request) {
 
   const results: ImportResultItem[] = [];
   const insertedIds: number[] = [];
+  const autoMethods = { cjMap: 0, keyword: 0, fallback: 0 };
   let failed = 0;
 
   for (const job of jobs) {
@@ -165,15 +232,30 @@ export async function POST(request: Request) {
       continue;
     }
     let mapped;
+    let target: AutoTarget | null = null;
     try {
-      mapped = mapProduct(fetched.product, { vid: job.vid, priceOverride: job.priceOverride, category });
+      if (autoMode && autoIndex) {
+        target = resolveAutoTarget(fetched.product, autoIndex, {
+          candidates: autoCandidates ?? undefined,
+          fallback: autoFallback || undefined,
+          fallbackName: autoFallbackName || undefined,
+        });
+        if (target.method === 'cj-map') autoMethods.cjMap++;
+        else if (target.method === 'keyword') autoMethods.keyword++;
+        else autoMethods.fallback++;
+      }
+      mapped = mapProduct(fetched.product, {
+        vid: job.vid,
+        priceOverride: job.priceOverride,
+        category: autoMode ? (target?.slug ?? DEFAULT_CATEGORY) : category,
+      });
     } catch (e) {
       failed++;
       results.push({ pid: job.pid, status: 'failed', error: e instanceof Error ? e.message : String(e) });
       continue;
     }
     if (mode === 'preview') {
-      results.push({ pid: job.pid, status: 'preview', ...mapped.preview });
+      results.push({ pid: job.pid, status: 'preview', ...(target ? { target } : {}), ...mapped.preview });
       continue;
     }
     try {
@@ -182,6 +264,7 @@ export async function POST(request: Request) {
       insertedIds.push(id);
       results.push({
         pid: job.pid, status: 'imported', id,
+        ...(target ? { target } : {}),
         title: mapped.preview.title, price: mapped.preview.price, image: mapped.preview.image,
         imagesCount: mapped.preview.imagesCount, variantsCount: mapped.preview.variantsCount,
       });
@@ -206,7 +289,8 @@ export async function POST(request: Request) {
     await d1LogEvent(db, 'ADMIN_IMPORT_CJ', {
       count: insertedIds.length,
       ids: insertedIds.slice(0, 25),
-      category,
+      category: autoMode ? 'auto' : category,
+      ...(autoMode ? { autoMethods } : {}),
       band: BAND_BASE,
     });
   }
@@ -214,7 +298,9 @@ export async function POST(request: Request) {
   return NextResponse.json({
     ok: true,
     mode,
-    category,
+    category: autoMode ? 'auto' : category,
+    categoryMode: autoMode ? 'auto' : 'manual',
+    ...(autoMode ? { autoMethods } : {}),
     parsed: jobs.length,
     rejected,
     inserted: insertedIds.length,

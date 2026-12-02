@@ -499,3 +499,145 @@ export async function fetchCjCommentsTotal(pid: string): Promise<number | null> 
     return null;
   }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Auto target category — owner directive 3 Dec: imported products land in their
+// own place with zero manual picking ("Target category ديرها اوتومتيكيا").
+// Three deterministic signals, best-first, all measured — nothing guessed:
+//   1. cj-map   — CJ /product/query detail carries categoryId (live-probed 3 Dec:
+//                 "0DC4DF6F-4EC5-47DF-B20D-863ADF69319F" — the SAME UUID space as
+//                 categories.cj_category_id) → exact join to the site leaf.
+//                 Confidence 1 — this is the authoritative signal.
+//   2. keyword  — title + CJ categoryName chain ("Women's Clothing > Accessories >
+//                 Scarves & Wraps", live-probed same day) scored against the site
+//                 tree: leaf token ×3 · parent ×2 · grandparent ×1 · full-name
+//                 phrase bonus +4 · tiny alias map. Conservative acceptance: best
+//                 ≥ 4 pts AND strictly above the runner-up — a misfiled product
+//                 looks worse on the storefront than Other.
+//   3. fallback — an explicit slug (browse: the browsed leaf/branch; links flow:
+//                 'other'). Always a validated slug, never a guess.
+// The index is built once per request from the same D1 tree the owner manages
+// (578 leaves with cj_category_id) — zero extra CJ points for categorization.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export interface CatLeafRow {
+  slug: string;
+  name: string;
+  cjCategoryId: string | null;
+  parentName: string | null;
+  parentSlug: string | null;
+  gpName: string | null;
+}
+
+export type AutoMethod = 'cj-map' | 'keyword' | 'fallback';
+
+export interface AutoTarget {
+  slug: string;
+  name: string;
+  method: AutoMethod;
+  confidence: number; // 0..1 — display-only (placement decision is method + slug)
+}
+
+export interface AutoIndex {
+  byCjId: Map<string, CatLeafRow>;
+  leaves: Array<{ row: CatLeafRow; weights: Map<string, number>; phrase: string }>;
+}
+
+const AUTO_STOP_TOKENS = new Set(['the', 'and', 'for', 'with', 'new', 'set', 'pack', 'of', 'or', 'in', 'on']);
+/** Tiny, safe alias map — product-token → leaf-token (stemmed). Never invents categories. */
+const AUTO_ALIAS: Record<string, string> = {
+  cover: 'case',
+  covers: 'case',
+  jewellery: 'jewelry',
+  television: 'tv',
+  tvs: 'tv',
+};
+
+/** Light deterministic stem: possessive + plural endings. Same function both sides of the match. */
+function autoStem(t: string): string {
+  let s = t.toLowerCase().replace(/'s$/, '');
+  if (s.length > 4 && s.endsWith('es')) s = s.slice(0, -2);
+  else if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+  return s;
+}
+
+function autoTokens(text: string): string[] {
+  return String(text ?? '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && !AUTO_STOP_TOKENS.has(t))
+    .map((t) => AUTO_ALIAS[autoStem(t)] ?? autoStem(t));
+}
+
+export function buildAutoIndex(rows: CatLeafRow[]): AutoIndex {
+  const byCjId = new Map<string, CatLeafRow>();
+  const leaves: AutoIndex['leaves'] = [];
+  for (const row of rows) {
+    if (row.cjCategoryId) byCjId.set(row.cjCategoryId.trim().toUpperCase(), row);
+    const weights = new Map<string, number>();
+    const bump = (text: string | null, w: number) => {
+      if (!text) return;
+      for (const t of autoTokens(text)) weights.set(t, Math.max(weights.get(t) ?? 0, w));
+    };
+    bump(row.name, 3);
+    bump(row.parentName, 2);
+    bump(row.gpName, 1);
+    // Full leaf-name phrase ("scarves wraps") — strong containment signal.
+    const nameTokens = autoTokens(row.name);
+    const phrase = nameTokens.length >= 2 ? nameTokens.join(' ') : '';
+    leaves.push({ row, weights, phrase });
+  }
+  return { byCjId, leaves };
+}
+
+/** Resolve where one CJ product belongs on the site — see the section header for the pipeline. */
+export function resolveAutoTarget(
+  p: Record<string, unknown>,
+  idx: AutoIndex,
+  opts: { candidates?: Set<string>; fallback?: string; fallbackName?: string } = {},
+): AutoTarget {
+  // 1) cj-map — exact join on the CJ leaf UUID (both sides live-probed 3 Dec).
+  const cjId = asStr(p.categoryId).trim().toUpperCase();
+  const hit = cjId ? idx.byCjId.get(cjId) : undefined;
+  if (hit && (!opts.candidates || opts.candidates.has(hit.slug))) {
+    return { slug: hit.slug, name: hit.name, method: 'cj-map', confidence: 1 };
+  }
+
+  // 2) keyword — title + CJ category chain vs the site tree.
+  const title = asStr(p.productNameEn ?? p.productName ?? '');
+  const cjChain = asStr(p.categoryName ?? '').replace(/>/g, ' ');
+  const text = autoTokens(`${title} ${cjChain}`);
+  const textWithBounds = ` ${text.join(' ')} `;
+  let bestScore = 0;
+  let secondScore = 0;
+  let bestRow: CatLeafRow | null = null;
+  for (const leaf of idx.leaves) {
+    if (opts.candidates && !opts.candidates.has(leaf.row.slug)) continue;
+    let score = 0;
+    for (const t of text) score += leaf.weights.get(t) ?? 0;
+    if (leaf.phrase && textWithBounds.includes(` ${leaf.phrase} `)) score += 4;
+    if (score > bestScore) {
+      secondScore = bestScore;
+      bestScore = score;
+      bestRow = leaf.row;
+    } else if (score > secondScore) {
+      secondScore = score;
+    }
+  }
+  if (bestRow && bestScore >= 4 && bestScore > secondScore) {
+    return {
+      slug: bestRow.slug,
+      name: bestRow.name,
+      method: 'keyword',
+      confidence: Math.min(1, Math.round((bestScore / 12) * 100) / 100),
+    };
+  }
+
+  // 3) fallback — validated slug from the caller (browse leaf/branch, or 'other').
+  return {
+    slug: opts.fallback || DEFAULT_CATEGORY,
+    name: opts.fallbackName || 'Other',
+    method: 'fallback',
+    confidence: 0,
+  };
+}

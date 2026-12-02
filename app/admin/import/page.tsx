@@ -75,6 +75,8 @@ interface ItemResult {
   cjSellPrice?: number;
   error?: string;
   reason?: string;
+  /** Auto placement — where this product lands and by which signal. */
+  target?: { slug: string; name: string; method: 'cj-map' | 'keyword' | 'fallback'; confidence: number };
 }
 
 interface RunSummary {
@@ -107,6 +109,12 @@ const GATE_REASON_LABEL: Record<string, string> = {
   supplier_logistic_low: 'Logistic score low',
   supplier_service_low: 'Service score low',
   excluded_major_market: 'Excludes major markets',
+};
+
+const TARGET_METHOD_LABEL: Record<string, string> = {
+  'cj-map': 'CJ category map',
+  keyword: 'Title match',
+  fallback: 'No match — Other',
 };
 
 function splitLines(raw: string): string[] {
@@ -195,7 +203,9 @@ type Phase = 'idle' | 'previewing' | 'previewed' | 'importing' | 'done';
 function ImportContent() {
   const [tab, setTab] = useState<'browse' | 'links'>('browse');
 
-  // target category (shared by both tabs)
+  // target category (shared by both tabs) — auto mode is the default: each product
+  // lands in its own category (CJ category map → title match → fallback), no picking.
+  const [targetMode, setTargetMode] = useState<'auto' | 'manual'>('auto');
   const [tree, setTree] = useState<CategoryNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
@@ -300,13 +310,19 @@ function ImportContent() {
     return lf ? [lf.cjCategoryId] : [];
   }, [wholeBranch, wholeBranchAllowed, leafOptions, leafSlug]);
 
-  const sourceLabel = useMemo(() => {
-    if (!l1) return '';
-    if (wholeBranch && wholeBranchAllowed) return `${l1}${l2 ? ` / ${l2}` : ''} — whole branch (${leafOptions.length} leaves)`;
-    const lf = leafOptions.find((x) => x.slug === leafSlug);
-    if (!lf) return '';
-    return [lf.gpName, lf.parentName, lf.name].filter(Boolean).join(' / ');
-  }, [l1, l2, wholeBranch, wholeBranchAllowed, leafOptions, leafSlug]);
+  // Auto scope: when importing from a browsed source, placements stay inside it —
+  // whole branch → distribute over its leaves · single leaf → that leaf.
+  const autoScope = useMemo(() => {
+    if (targetMode !== 'auto' || tab !== 'browse') return undefined;
+    if (wholeBranch && wholeBranchAllowed) {
+      return {
+        autoCandidates: leafOptions.map((lf) => lf.slug).join(','),
+        autoFallback: leafOptions[0]?.parentSlug || '',
+      };
+    }
+    if (leafSlug) return { autoCandidates: leafSlug, autoFallback: leafSlug };
+    return undefined;
+  }, [targetMode, tab, wholeBranch, wholeBranchAllowed, leafOptions, leafSlug]);
 
   const loadPage = useCallback(
     async (page: number) => {
@@ -381,8 +397,9 @@ function ImportContent() {
           const res = await adminApi.post('/admin/import-cj', {
             mode,
             lines: batch,
-            category: selected?.slug || '',
+            category: targetMode === 'auto' ? 'auto' : selected?.slug || '',
             gates,
+            ...(targetMode === 'auto' && autoScope ? autoScope : {}),
           });
           const d = res.data || {};
           for (const r of d.results || []) all.push(r);
@@ -411,11 +428,16 @@ function ImportContent() {
       setSummary(s);
       return all;
     },
-    [selected, gates],
+    [selected, gates, targetMode, autoScope],
   );
 
   const lines = useMemo(() => splitLines(linksRaw), [linksRaw]);
   const failedItems = useMemo(() => previews.filter((r) => r.status === 'failed'), [previews]);
+  const autoCounts = useMemo(() => {
+    const c = { 'cj-map': 0, keyword: 0, fallback: 0 };
+    for (const r of previews) if (r.target) c[r.target.method]++;
+    return c;
+  }, [previews]);
 
   const doPreview = useCallback(async () => {
     if (!lines.length) {
@@ -436,9 +458,11 @@ function ImportContent() {
         void uiAlert('Nothing selected.');
         return;
       }
-      const catLabel = selected ? selected.path : 'other (no category)';
+      const isAuto = targetMode === 'auto';
       const ok = await uiConfirm(
-        `Import ${runLines.length} products into "${catLabel}"?\nDuplicates are skipped automatically.`,
+        isAuto
+          ? `Import ${runLines.length} products with automatic category placement?\nEach product lands in its own category (CJ category map → title match → Other).`
+          : `Import ${runLines.length} products into "${selected ? selected.path : 'other (no category)'}"?\nDuplicates are skipped automatically.`,
       );
       if (!ok) return;
       setPhase('importing');
@@ -447,7 +471,7 @@ function ImportContent() {
       await runBatches('commit', runLines);
       setPhase('done');
     },
-    [selected, runBatches],
+    [selected, runBatches, targetMode],
   );
 
   const importLinks = useCallback(() => doImport(lines), [doImport, lines]);
@@ -487,11 +511,24 @@ function ImportContent() {
           <div>
             <h1 className="text-xl font-extrabold text-gray-800">Import Products from CJ</h1>
             <p className="text-sm text-gray-500 mt-1">
-              Browse CJ by category or paste links — preview with quality gates — pick the target category — import live.
+              Browse CJ by category or paste links — preview with quality gates — categories placed automatically — import live.
             </p>
           </div>
-          <div className="text-sm bg-orange-50 border border-orange-200 text-orange-800 rounded-xl px-3 py-2">
-            Target: <b>{selected ? `${selected.path} (${selected.slug})` : 'other — no category'}</b>
+          <div
+            className={`text-sm rounded-xl px-3 py-2 border ${
+              targetMode === 'auto'
+                ? 'bg-green-50 border-green-200 text-green-800'
+                : 'bg-orange-50 border-orange-200 text-orange-800'
+            }`}
+          >
+            Target:{' '}
+            <b>
+              {targetMode === 'auto'
+                ? 'Auto — each product in its own category'
+                : selected
+                  ? `${selected.path} (${selected.slug})`
+                  : 'other — no category'}
+            </b>
           </div>
         </div>
       </div>
@@ -538,23 +575,52 @@ function ImportContent() {
       </div>
 
       <div className="grid md:grid-cols-5 gap-5">
-        {/* target tree */}
-        <div className="md:col-span-2 bg-white rounded-2xl shadow-sm border border-gray-100 p-4">
+        {/* target tree — auto mode is the default, manual is the override */}
+        <div className={`md:col-span-2 bg-white rounded-2xl shadow-sm border border-gray-100 p-4 ${targetMode === 'auto' ? 'opacity-60' : ''}`}>
           <h2 className="font-bold text-gray-700 mb-2 flex items-center justify-between">
             <span>Target category</span>
+            {targetMode === 'manual' && (
+              <button
+                type="button"
+                className="text-xs font-normal text-gray-400 hover:text-gray-600 underline"
+                onClick={() => setSelected(null)}
+              >
+                none → other
+              </button>
+            )}
+          </h2>
+          <div className="flex gap-1.5 mb-2">
             <button
               type="button"
-              className="text-xs font-normal text-gray-400 hover:text-gray-600 underline"
-              onClick={() => setSelected(null)}
+              onClick={() => setTargetMode('auto')}
+              className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                targetMode === 'auto' ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
             >
-              none → other
+              Auto (recommended)
             </button>
-          </h2>
+            <button
+              type="button"
+              onClick={() => setTargetMode('manual')}
+              className={`flex-1 px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                targetMode === 'manual' ? 'bg-temu-orange text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              Manual
+            </button>
+          </div>
+          {targetMode === 'auto' && (
+            <p className="text-[11px] text-green-700 bg-green-50 rounded-lg px-2 py-1.5 mb-2">
+              No picking needed — every product lands in its own category automatically: exact CJ category map → title match → Other.
+              {autoScope ? ' Restricted to the browsed branch.' : ''}
+            </p>
+          )}
           <input
             value={treeSearch}
             onChange={(e) => setTreeSearch(e.target.value)}
-            placeholder="Search branches (name or slug)…"
-            className="w-full text-sm border rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-temu-orange/40"
+            disabled={targetMode === 'auto'}
+            placeholder={targetMode === 'auto' ? 'Automatic — switch to Manual to pick' : 'Search branches (name or slug)…'}
+            className="w-full text-sm border rounded-lg px-3 py-2 mb-3 focus:outline-none focus:ring-2 focus:ring-temu-orange/40 disabled:opacity-50"
           />
           <div className="max-h-[420px] overflow-y-auto">
             {treeLoading ? (
@@ -895,6 +961,12 @@ function ImportContent() {
                   </ul>
                 </details>
               )}
+              {autoCounts['cj-map'] + autoCounts.keyword + autoCounts.fallback > 0 && (
+                <p className="text-xs text-gray-500 mt-2">
+                  Auto placement: {autoCounts['cj-map']} by CJ category map · {autoCounts.keyword} by title match ·{' '}
+                  {autoCounts.fallback} → Other
+                </p>
+              )}
               {phase === 'done' && summary.imported > 0 && (
                 <p className="text-xs text-green-700 mt-2">
                   ✓ Products are live (cache purged — {summary.purged ?? 'debounced'}).
@@ -956,6 +1028,20 @@ function ImportContent() {
                     )}
                     <p className="font-bold text-xs line-clamp-2" title={r.title}>{r.title || r.pid}</p>
                     {r.price !== undefined && <p className="text-temu-orange font-extrabold mt-1">${r.price}</p>}
+                    {r.target && (
+                      <div className="mt-1 text-[11px] flex flex-wrap items-center gap-1">
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-bold ${
+                            r.target.method === 'fallback'
+                              ? 'bg-gray-100 text-gray-600'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          → {r.target.name}
+                        </span>
+                        <span className="text-gray-400">{TARGET_METHOD_LABEL[r.target.method]}</span>
+                      </div>
+                    )}
                     <div className="text-[11px] text-gray-500 mt-1 space-y-0.5">
                       {r.imagesCount !== undefined && <div>{r.imagesCount} images · {r.variantsCount} variants</div>}
                       {r.status === 'imported' && <div className="text-green-700 font-bold">✓ Live — id {r.id}</div>}
