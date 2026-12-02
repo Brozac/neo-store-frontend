@@ -89,7 +89,7 @@ interface RunSummary {
 
 type GatePreset = 'none' | 'standard' | 'premium';
 
-const BATCH = 15; // CJ query = 1 subrequest per product — 15 stays far from every limit
+const BATCH = 8; // CJ calls are paced server-side (~1.05s apart) — 8 products × 2 calls ≈ 17s/batch, far under the 60s axios timeout
 
 const GATE_INFO: Record<GatePreset, string> = {
   none: 'No filters — you decide from the cards.',

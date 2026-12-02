@@ -257,13 +257,41 @@ export interface CjFetchInit {
 
 const CJ_DEFAULT_TIMEOUT = 45000;
 const QPS_BODY_CODE = 1600200;   // QPS limit كـ HTTP 200 + body.code
-const QPS_MAX_RETRIES = 3;       // نفس الباك
+const QPS_BODY_429 = 429;        // QPS limit كـ HTTP 200 + body.code=429 (owner report 3 Dec)
+const QPS_MAX_RETRIES = 4;       // نفس الباك + محاولة رابعة (pacing خلّى الـ 429 نادر)
 const AUTH_CODES = [401, 1600001];
+
+// ── 🆕 QPS pacer — الحل الجذري لعاصفة 429 (تقرير المالك 3 ديسمبر: استيراد 24 منتوج
+//    توفا بـ "QPS limit is 1 time/1second") ──
+// CJ كتحدد 1 نداء/ثانية لكل مفتاح API (و10/ثانية لكل IP). نداءاتنا المتتالية كيمشيو
+// بسرعة الشبكة (~300ms) → 3-5 QPS → عاصفة 429 والـ retries كيتصادمو مع التسلسل المستمر.
+// الـ pacer هنا كيسلسل كل نداءات CJ فالـ isolate كامل (module-scope — نفس نمط كاش التوكن)
+// ويضمن فاصل ≥1050ms بين جوج نداءات — العاصفة مستحيلة بنيوياً، والـ 429 ولّى استثناء نادر
+// (تزامن مع cron ولا isolate آخر — الـ retries كيغطيه).
+const CJ_MIN_INTERVAL_MS = 1050;
+let cjGate: Promise<void> = Promise.resolve();
+let cjLastCallAt = 0;
+
+async function cjPace(): Promise<void> {
+  const prev = cjGate;
+  let release: () => void = () => {}; // executor كيجري sync — كيتخطّى هنا دغيا
+  cjGate = new Promise<void>((r) => { release = () => r(); });
+  try {
+    await prev;
+    const wait = cjLastCallAt + CJ_MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    cjLastCallAt = Date.now();
+  } finally {
+    release();
+  }
+}
 
 /**
  * نداء CJ موحّد — نفس retry logic ديال cjRequest:
- *   · body.code=1600200 / HTTP 429 → retry حتى 3 مرات بـ backoff 1500/3000/4500ms
+ *   · كل نداء HTTP كيمر عبر cjPace (فاصل ≥1050ms — QPS 1/ث ديال CJ)
+ *   · body.code=1600200 / 429 / HTTP 429 → retry حتى 4 مرات بـ backoff 1500/3000/4500/6000ms
  *   · HTTP 401 / code 401 / 1600001 → force-refresh التوكن + retry مرة وحدة
+ *   · نقاط اليوم سالات (pointsInfo.remaining ≤ 0 بلا QPS فالرسالة) → فشل سريع بلا retries
  *   · بعد استنفاد المحاولات: body-QPS كيرجع الـ response الأصلي (نفس الباك)، الباقي throw
  */
 export async function cjFetch(path: string, init: CjFetchInit = {}): Promise<CjCallResult> {
@@ -272,6 +300,7 @@ export async function cjFetch(path: string, init: CjFetchInit = {}): Promise<CjC
 
   for (;;) {
     const token = await getCjAccessToken();
+    await cjPace();
 
     const url = new URL(CJ_API + path);
     if (init.query) {
@@ -302,20 +331,29 @@ export async function cjFetch(path: string, init: CjFetchInit = {}): Promise<CjC
       try { data = JSON.parse(text) as CjEnvelope; } catch { data = null; }
     }
 
-    // 🆕 نقاط CJ (يوليو 2026) — pointsInfo كيجي فكل جواب؛ 429 معاه = نقاط اليوم سالمت
+    // 🩸 3 Dec fix — تقرير المالك: استيراد 24 منتوج توفا بـ "CJ envelope 429: QPS limit
+    // is 1 time/1second" — CJ كيرفق pointsInfo فكل جواب، فـ "pointsInfo موجودة + 429"
+    // ماشي دائماً نفاد النقط: غالباً QPS rate-limit عادي (كيتريتري).
+    // نفاد حقيقي = remaining ≤ 0 (ولا QPS ماشي فالرسالة وpointsInfo موجودة).
     const pointsInfo = data ? asRec(data.pointsInfo) : {};
-    const pointsExhausted =
-      Object.keys(pointsInfo).length > 0 && (res.status === 429 || data?.code === 429);
+    const hasPointsInfo = Object.keys(pointsInfo).length > 0;
+    const envCode = typeof data?.code === 'number' ? data.code : null;
+    const qps429 = res.status === 429 || envCode === QPS_BODY_429;
+    const msgIsQps = /QPS/i.test(String(data?.message || ''));
+    const ptsRemaining = Number(pointsInfo.remaining);
+    const qpsRateLimited =
+      qps429 && (msgIsQps || (hasPointsInfo && Number.isFinite(ptsRemaining) && ptsRemaining > 0));
+    const pointsExhausted = qps429 && hasPointsInfo && !qpsRateLimited;
 
     if (res.status >= 400) {
       const err = new CjHttpError(res.status, data, text.slice(0, 500));
       const cjCode = typeof err.envelope?.code === 'number' ? err.envelope.code : null;
-      // 🆕 نقاط سالمت — فشل سريع بلا retries (التعويض كل دقيقة، ماشي كل ثواني)
+      // نقاط سالمت — فشل سريع بلا retries (التعويض كل دقيقة، ماشي كل ثواني)
       if (pointsExhausted) {
         noteCjPoints(data, true);
         throw new CjPointsError(429, String(data?.message || 'Insufficient API points'));
       }
-      if ((err.status === 429 || cjCode === QPS_BODY_CODE) && qpsCount < QPS_MAX_RETRIES) {
+      if ((err.status === 429 || cjCode === QPS_BODY_CODE || qpsRateLimited) && qpsCount < QPS_MAX_RETRIES) {
         qpsCount += 1;
         await sleep(qpsCount * 1500);
         continue;
@@ -340,8 +378,8 @@ export async function cjFetch(path: string, init: CjFetchInit = {}): Promise<CjC
       throw new CjPointsError(429, String(data?.message || 'Insufficient API points'));
     }
 
-    // QPS داخل الجسم (HTTP 200) — نفس الباك: retry، وبعد الاستنفاد نرجّع الـ response الأصلي
-    if (data?.code === QPS_BODY_CODE) {
+    // QPS داخل الجسم (HTTP 200 + code 1600200 ولا 429) — نفس الباك: retry، وبعد الاستنفاد نرجّع الـ response الأصلي
+    if (data?.code === QPS_BODY_CODE || data?.code === QPS_BODY_429) {
       if (qpsCount < QPS_MAX_RETRIES) {
         qpsCount += 1;
         await sleep(qpsCount * 1500);

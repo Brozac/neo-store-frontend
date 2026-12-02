@@ -151,6 +151,33 @@ let reviewedPid = null;
 }
 if (!reviewedPid) { console.error('FATAL: no candidate pid'); process.exit(1); }
 
+// ═══ 6b. burst preview regression (owner report 3 Dec: 24-product import died with
+//     "CJ envelope 429: QPS limit is 1 time/1second") — 8 pids in ONE request must
+//     survive: server-side pacer + 429-aware retries → zero QPS failures. ═══
+{
+  const burst = candidates.slice(0, 8);
+  const t0 = Date.now();
+  const r = await api('/api/admin/import-cj', {
+    method: 'POST',
+    body: { mode: 'preview', lines: burst, gates: 'premium', category: leaf.slug },
+  });
+  const rs = Array.isArray(r.json?.results) ? r.json.results : [];
+  const qpsHits = rs.filter((x) => /429|QPS/i.test(String(x.error || '')));
+  const statuses = new Set(rs.map((x) => x.status));
+  const ok =
+    r.status === 200 &&
+    rs.length === burst.length &&
+    qpsHits.length === 0 &&
+    [...statuses].every((s) => ['preview', 'gated', 'failed'].includes(s)) &&
+    rs.filter((x) => x.status === 'failed').length <= 1; // tolerate a non-QPS flake, never a storm
+  const durSec = Math.round((Date.now() - t0) / 1000);
+  check(
+    'burst preview 8 pids (premium) → zero QPS/429 failures',
+    ok,
+    ok ? `results=${rs.length} · preview=${rs.filter((x) => x.status === 'preview').length} · gated=${rs.filter((x) => x.status === 'gated').length} · failed=${rs.filter((x) => x.status === 'failed').length} · ${durSec}s (pacer ≈ ${(burst.length * 2 * 1.05).toFixed(0)}s)` : `HTTP ${r.status} · qpsHits=${qpsHits.length} · statuses=[${[...statuses].join(',')}] ${durSec}s`,
+  );
+}
+
 // ═══ 7. commit from browse (walk candidates until one lands) ═══
 let bandId = null;
 let committedPid = null;

@@ -73,9 +73,9 @@ export function parseLine(lineRaw: string): ImportJob | { error: string } | null
     const v = left.match(/[?&]vid=([A-Za-z0-9_-]+)/);
     if (v) vid = v[1];
   }
-  if (!pid) return { error: `ما فهمتش السطر: ${left.slice(0, 80)}` };
+  if (!pid) return { error: `Unrecognized line: ${left.slice(0, 80)}` };
   if (priceOverride !== null && (!Number.isFinite(priceOverride) || priceOverride <= 0)) {
-    return { error: `سعر غالط فالسطر: ${left.slice(0, 60)}` };
+    return { error: `Invalid price in line: ${left.slice(0, 60)}` };
   }
   return {
     pid,
@@ -99,7 +99,7 @@ export function parseLinkLines(rawLines: string[], max: number = MAX_PER_REQUEST
     if (seen.has(parsed.pid)) continue;
     seen.add(parsed.pid);
     if (jobs.length >= Math.max(1, Math.trunc(max))) {
-      rejected.push(`سقف الطلب (${max}) — السطر تأجّل: ${parsed.pid}`);
+      rejected.push(`Request cap (${max}) reached — line deferred: ${parsed.pid}`);
       continue;
     }
     jobs.push(parsed);
@@ -130,7 +130,7 @@ function slimVariants(raw: unknown, max = 100): Record<string, string>[] {
   return out;
 }
 
-/** CJ /product/query → المنتوج الخام (الخطأ برسالة واضحة بالدارجة) */
+/** CJ /product/query → المنتوج الخام (الخطأ برسالة إنجليزية — المالك كيشوفها فالأدمين) */
 export async function fetchCjProduct(
   pid: string,
 ): Promise<{ ok: true; product: Record<string, unknown> } | { ok: false; error: string }> {
@@ -139,13 +139,13 @@ export async function fetchCjProduct(
     const r = await cjFetch('/product/query', { query: { pid }, timeoutMs: 20000 });
     env = (r.data as { code?: number; data?: unknown } | null) ?? null;
   } catch (e) {
-    return { ok: false, error: `CJ فشل النداء: ${e instanceof Error ? e.message : String(e)}` };
+    return { ok: false, error: `CJ call failed: ${e instanceof Error ? e.message : String(e)}` };
   }
   if (!env || env.code !== 200) {
-    return { ok: false, error: `ما لقيناهش فCJ (code=${env?.code ?? '?'})` };
+    return { ok: false, error: `Not found in CJ (code=${env?.code ?? '?'})` };
   }
   const p = asRec(env.data);
-  if (!asStr(p.pid)) return { ok: false, error: 'CJ رجّع منتوج بلا pid' };
+  if (!asStr(p.pid)) return { ok: false, error: 'CJ returned a product without pid' };
   return { ok: true, product: p };
 }
 
@@ -217,9 +217,9 @@ export function mapProduct(
   ).slice(0, 30);
 
   const title = clean(p.productNameEn ?? p.productName ?? 'Product').slice(0, 300);
-  if (!title.trim()) throw new Error('المنتوج بلا عنوان');
-  if (!imageUrl) throw new Error('المنتوج بلا صورة');
-  if (!Number.isFinite(price) || price <= 0) throw new Error('السعر ما ت حسابش');
+  if (!title.trim()) throw new Error('Product has no title');
+  if (!imageUrl) throw new Error('Product has no image');
+  if (!Number.isFinite(price) || price <= 0) throw new Error('Price could not be computed');
 
   const row: Record<string, unknown> = {
     title,
