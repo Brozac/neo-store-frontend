@@ -65,6 +65,7 @@ const NAV: NavGroup[] = [
     en: 'CATALOG',
     items: [
       { id: 'manage', href: '/admin/manage', label: 'Products', ar: 'المنتجات', icon: '🛍️' },
+      { id: 'import', href: '/admin/import', label: 'Import Products', ar: 'استيراد المنتجات', icon: '📥' },
       { id: 'payment-settings', href: '/admin/payment-settings', label: 'Payment Gateways', ar: 'بوابات الدفع', icon: '💳' },
     ],
   },

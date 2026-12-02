@@ -1,0 +1,227 @@
+// POST /api/admin/import-cj — استيراد منتوجات CJ من روابط — قسم /admin/import
+// ═══════════════════════════════════════════════════════════════════════════════
+// نفس عقود import-cj-links.mjs (3c55296) — نقلت للحافة باش المالك يستورد من
+// لوحة التحكم مباشرة (بلا PC):
+//   POST { mode: 'preview' | 'commit', lines: string[], category?: string, max?: number }
+//     · preview → CJ query + mapping — بلا كتابة (بطاقات المعاينة للأدمين)
+//     · commit  → + upsert D1 (d1UpsertProduct — نفس whitelist الـ watcher)
+//                 · id من النطاق المحجوز 1.9e9 (صفر تصادم مع الماستر — شوف lib/import-cj.ts)
+//                 · المكرر بـ cj_product_id كيتخطّى — الاستيراد المزدوج بلا ضرر
+//                 · purge فوري + system_event — نفس سلوك d1-realtime-sync
+//     · الجبهة كتصيفط بالدفعات (≤40/طلب) — CJ query = 1 subrequest/منتوج
+//
+// GET ?list=band — مسار machine-to-machine للـ PC (نفس auth الـ d1-realtime-sync:
+// x-admin-password timing-safe) — الـ CLI --drain كيسحب صفوف النطاق كاملة
+// باش يزرعهم فالـ PG الماستر بمعرفاتهم الحرفية (المصالحة الرسمية).
+// ═══════════════════════════════════════════════════════════════════════════════
+import { NextResponse } from 'next/server';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { adminGuard } from '@/lib/admin-auth';
+import { getD1, d1UpsertProduct, d1LogEvent, D1_PRODUCT_COLUMNS } from '@/lib/d1';
+import { purgeEdgeCache } from '@/lib/edge-cache';
+import { d1All } from '@/lib/admin-d1';
+import {
+  parseLinkLines,
+  fetchCjProduct,
+  mapProduct,
+  isValidCategorySlug,
+  DEFAULT_CATEGORY,
+  BAND_BASE,
+  BAND_MAX,
+  MAX_PER_REQUEST,
+} from '@/lib/import-cj';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs'; // نفس cj-live — fetch بأمان مع timeouts
+
+const bad = (msg: string, status = 400) => NextResponse.json({ ok: false, error: msg }, { status });
+
+/** sha256 + timingSafeEqual — نسخة authOk من d1-realtime-sync (بلا تسريب طول/محتوى) */
+function passwordAuthOk(req: Request): boolean {
+  const expected = (process.env.ADMIN_PASSWORD || '').trim();
+  const got = (req.headers.get('x-admin-password') || '').trim();
+  if (!expected || !got) return false;
+  try {
+    const a = createHash('sha256').update(expected).digest();
+    const b = createHash('sha256').update(got).digest();
+    return timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+interface ImportResultItem {
+  pid: string;
+  status: 'preview' | 'imported' | 'skipped' | 'failed';
+  id?: number;
+  title?: string;
+  price?: number;
+  image?: string;
+  imagesCount?: number;
+  variantsCount?: number;
+  colors?: string[];
+  sizes?: string[];
+  video?: boolean;
+  weightGrams?: number;
+  cjSellPrice?: number;
+  error?: string;
+  reason?: string;
+}
+
+export async function POST(request: Request) {
+  const denied = await adminGuard(request);
+  if (denied) return denied;
+
+  const db = await getD1();
+  if (!db) return bad('D1 binding missing', 503);
+
+  const body = (await request.json().catch(() => null)) as
+    | { mode?: string; lines?: unknown; category?: unknown; max?: unknown }
+    | null;
+  if (!body) return bad('invalid json body');
+
+  const mode = String(body.mode || '').toLowerCase();
+  if (mode !== 'preview' && mode !== 'commit') return bad('mode خاصو preview ولا commit');
+
+  // الفئة: اختيارية — إلا توفرت كتتحقق من categories (نفس قاعدة update-category)؛
+  // بلا اختيار → 'other' (نفس سلوك add-product والـ CLI).
+  const category = String(body.category ?? '').toLowerCase().trim() || DEFAULT_CATEGORY;
+  if (category !== DEFAULT_CATEGORY) {
+    if (!isValidCategorySlug(category)) return bad('bad_category');
+    const cat = await db.prepare('SELECT id FROM categories WHERE slug = ? LIMIT 1').bind(category).first();
+    if (!cat) return bad('bad_category');
+  }
+
+  const lines = Array.isArray(body.lines) ? body.lines.slice(0, 400).map((l) => String(l ?? '')) : [];
+  const maxReq = Math.min(Math.max(Math.trunc(Number(body.max) || MAX_PER_REQUEST), 1), MAX_PER_REQUEST);
+  const { jobs, rejected } = parseLinkLines(lines, maxReq);
+  if (!jobs.length) {
+    return NextResponse.json({
+      ok: true, mode, category, parsed: 0, rejected, results: [] as ImportResultItem[],
+      note: 'ما كاين حتى رابط صالح — صيغة: رابط CJ / pid / UUID / "pid | سعر"',
+    });
+  }
+
+  // المكررون بالـ cj_product_id — سؤال واحد على الدفعة كاملة (سقف 40 < حد D1 params)
+  const pids = jobs.map((j) => j.pid);
+  const existingRows = await d1All(
+    db,
+    `SELECT id, cj_product_id FROM products WHERE cj_product_id IN (${pids.map(() => '?').join(',')})`,
+    pids,
+  );
+  const existingByPid = new Map<string, number>();
+  for (const r of existingRows) {
+    if (r.cj_product_id != null) existingByPid.set(String(r.cj_product_id), Number(r.id));
+  }
+
+  // تخصيص النطاق المحجوز — سؤال واحد للطلب (الاستيراد فردي/بالجلسة — التزامن نادر،
+  // والتصادم كيفشل بـ UNIQUE واضح — بلا حاجة لقفل).
+  const bandRow = await db
+    .prepare(`SELECT COALESCE(MAX(id), ${BAND_BASE - 1}) + 1 AS n FROM products WHERE id >= ? AND id <= ?`)
+    .bind(BAND_BASE, BAND_MAX)
+    .first<{ n: number }>();
+  let nextId = Math.trunc(Number(bandRow?.n ?? BAND_BASE)) || BAND_BASE;
+  if (nextId < BAND_BASE || nextId > BAND_MAX) nextId = BAND_BASE;
+
+  const results: ImportResultItem[] = [];
+  const insertedIds: number[] = [];
+  let failed = 0;
+
+  for (const job of jobs) {
+    const existing = existingByPid.get(job.pid);
+    if (existing !== undefined) {
+      results.push({ pid: job.pid, status: 'skipped', id: existing, reason: 'cj_product_id مكيّن من قبل' });
+      continue;
+    }
+    const fetched = await fetchCjProduct(job.pid);
+    if (!fetched.ok) {
+      failed++;
+      results.push({ pid: job.pid, status: 'failed', error: fetched.error });
+      continue;
+    }
+    let mapped;
+    try {
+      mapped = mapProduct(fetched.product, { vid: job.vid, priceOverride: job.priceOverride, category });
+    } catch (e) {
+      failed++;
+      results.push({ pid: job.pid, status: 'failed', error: e instanceof Error ? e.message : String(e) });
+      continue;
+    }
+    if (mode === 'preview') {
+      results.push({ pid: job.pid, status: 'preview', ...mapped.preview });
+      continue;
+    }
+    try {
+      const id = nextId++;
+      await d1UpsertProduct(db, { ...mapped.row, id });
+      insertedIds.push(id);
+      results.push({
+        pid: job.pid, status: 'imported', id,
+        title: mapped.preview.title, price: mapped.preview.price, image: mapped.preview.image,
+        imagesCount: mapped.preview.imagesCount, variantsCount: mapped.preview.variantsCount,
+      });
+    } catch (e) {
+      failed++;
+      results.push({
+        pid: job.pid, status: 'failed',
+        error: `الكتابة فشلت: ${e instanceof Error ? e.message : String(e)}`,
+      });
+    }
+  }
+
+  // purge + سجل النظام — نفس سلوك d1-realtime-sync (fail-open)
+  let purged: number | null = null;
+  if (mode === 'commit' && insertedIds.length) {
+    try {
+      const p = await purgeEdgeCache(insertedIds);
+      purged = p.purged;
+    } catch {
+      purged = null; // TTL (60-600s) هو شبكة الأمان
+    }
+    await d1LogEvent(db, 'ADMIN_IMPORT_CJ', {
+      count: insertedIds.length,
+      ids: insertedIds.slice(0, 25),
+      category,
+      band: BAND_BASE,
+    });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    mode,
+    category,
+    parsed: jobs.length,
+    rejected,
+    inserted: insertedIds.length,
+    failed,
+    purged,
+    results,
+  });
+}
+
+/** GET ?list=band | ?count=band — للـ PC CLI (--drain) — auth x-admin-password */
+export async function GET(request: Request) {
+  if (!passwordAuthOk(request)) return bad('Unauthorized', 401);
+
+  const db = await getD1();
+  if (!db) return bad('D1 binding missing', 503);
+
+  const url = new URL(request.url);
+  const wantList = url.searchParams.get('list');
+  const wantCount = url.searchParams.get('count');
+  if (wantCount === 'band') {
+    const r = await db
+      .prepare('SELECT COUNT(*) AS n FROM products WHERE id >= ? AND id <= ?')
+      .bind(BAND_BASE, BAND_MAX)
+      .first<{ n: number }>();
+    return NextResponse.json({ ok: true, band: [BAND_BASE, BAND_MAX], count: Number(r?.n ?? 0) });
+  }
+  if (wantList !== 'band') return bad('استعمل ?list=band ولا ?count=band');
+
+  const rows = await d1All(
+    db,
+    `SELECT ${D1_PRODUCT_COLUMNS.join(', ')} FROM products WHERE id >= ? AND id <= ? ORDER BY id ASC LIMIT 500`,
+    [BAND_BASE, BAND_MAX],
+  );
+  return NextResponse.json({ ok: true, band: [BAND_BASE, BAND_MAX], count: rows.length, rows });
+}

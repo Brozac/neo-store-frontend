@@ -13,6 +13,10 @@
 //   node scripts/import-cj-links.mjs cj-links.txt --dry        # معاينة برك — بلا كتابة فين
 //   node scripts/import-cj-links.mjs cj-links.txt --no-push    # PG برك (الـ watcher كيغطي)
 //   node scripts/import-cj-links.mjs cj-links.txt --push-only  # ⚠️ استثناء: موقع بلا PG
+//   node scripts/import-cj-links.mjs --drain [--dry]           # مصالحة الماستر: منتوجات
+//      استيرادة من لوحة التحكم /admin/import (نطاق id 1.9e9 محجوز) كيسحبهم من
+//      GET /api/admin/import-cj?list=band ويزرعهم فالـ PG بمعرفاتهم الحرفية
+//      (ON CONFLICT DO NOTHING + setval للـ sequence إلا كاين). --dry = لستة برك.
 //   خيارات: --cat=electronics · --delay=1500 · --max=500
 //
 // ملف الروابط (سطر لكل منتوج):
@@ -46,11 +50,22 @@ const file = argv.find((a) => !a.startsWith('--'));
 const DRY = flags.has('--dry');
 const NO_PUSH = flags.has('--no-push');
 const PUSH_ONLY = flags.has('--push-only');
+const DRAIN = flags.has('--drain');
 const DELAY_MS = numFlag('delay', 1200);
 const MAX_RUN = numFlag('max', 500);
 const CATEGORY = strFlag('cat') || 'other';
 
-if (!file || !existsSync(file)) {
+if (DRAIN) {
+  // وضع المصالحة — بلا ملف روابط، ولا خيارات الاستيراد العادية
+  if (file) {
+    console.error('[import] FATAL: --drain ما كياخذش ملف روابط — غير: node scripts/import-cj-links.mjs --drain [--dry]');
+    process.exit(1);
+  }
+  if (NO_PUSH || PUSH_ONLY) {
+    console.error('[import] FATAL: --drain ما كيتجمعش مع --no-push ولا --push-only');
+    process.exit(1);
+  }
+} else if (!file || !existsSync(file)) {
   console.error('[import] FATAL: ملف الروابط ناقص ولا ما كاينش — مثال: node scripts/import-cj-links.mjs cj-links.txt');
   process.exit(1);
 }
@@ -84,9 +99,9 @@ const SHIP_BASE = Number(process.env.SYNC_SHIP_BASE_USD ?? 5.0) || 5.0;
 const SHIP_PER_KG = Number(process.env.SYNC_SHIP_PER_KG_USD ?? 4.0) || 4.0;
 
 const NEED = [];
-if (!CJ_API_KEY) NEED.push('CJ_API_KEY');
-if (!DRY && !PUSH_ONLY && !PG_URL) NEED.push('LOCAL_DATABASE_URL');
-if (!DRY && !ADMIN_PASSWORD) NEED.push('ADMIN_PASSWORD');
+if (!DRAIN && !CJ_API_KEY) NEED.push('CJ_API_KEY');
+if ((!DRY && !PUSH_ONLY && !PG_URL) || (DRAIN && !DRY && !PG_URL)) NEED.push('LOCAL_DATABASE_URL');
+if ((!DRY && !ADMIN_PASSWORD) || (DRAIN && !ADMIN_PASSWORD)) NEED.push('ADMIN_PASSWORD');
 if (NEED.length) {
   console.error(`[import] FATAL: ناقصين من البيئة: ${NEED.join(' · ')} — عمّر .env فجذر الريبو ولا export قبل الجري`);
   process.exit(1);
@@ -228,11 +243,26 @@ function mapProduct(p, { vid, priceOverride }) {
   const sel = (vid && variants.find((v) => String(v.vid) === vid)) || variants.find((v) => Number(v.variantSellPrice) > 0) || null;
   const basePrice = sel ? Number(sel.variantSellPrice) : parseMaxNumber(p.sellPrice);
   const price = priceOverride ?? calculateSellingPrice(basePrice, parseMaxNumber(p.productWeight));
-  const images = (Array.isArray(p.productImageSet) ? p.productImageSet : [])
-    .map((u) => clean(u))
-    .filter((u) => /^https?:\/\//.test(u))
+  // الصور — productImage كيجي أحياناً JSON-array string من CJ (درس حي 2026-12-02:
+  // image_url كيتبوظ بلا normalize + parse) — productImage أولاً ثم productImageSet
+  const asUrl = (u) => {
+    if (typeof u !== 'string') return null;
+    let s = u.trim();
+    if (s.startsWith('//')) s = 'https:' + s;
+    return /^https?:\/\//i.test(s) ? s : null;
+  };
+  const parseArr = (raw) => {
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw !== 'string') return [];
+    const t = raw.trim();
+    if (t.startsWith('[')) { try { return JSON.parse(t) || []; } catch { return []; } }
+    return [];
+  };
+  const seenImg = new Set();
+  const images = [asUrl(p.productImage), ...parseArr(p.productImageSet).map(asUrl)]
+    .filter((u) => u && !seenImg.has(u) && (seenImg.add(u), true))
     .slice(0, 10);
-  const imageUrl = clean(p.productImage) || images[0] || '';
+  const imageUrl = images[0] || '';
   // الألوان/المقاسات من variantKey ("Color-Size" قبل آخر dash) — نفس دلالات buildFacets
   const colors = Array.from(new Set(variants.map((v) => {
     const vk = String(v.variantKey ?? ''); const dash = vk.lastIndexOf('-');
@@ -332,7 +362,96 @@ async function pushLive(id, row) {
   }
 }
 
+// ─── --drain: مصالحة الماستر — منتوجات الحافة (نطاق 1.9e9) → PG بمعرفاتهم الحرفية ───
+const BAND_BASE = 1900000000;
+const BAND_MAX = 1999999999;
+async function drainBand() {
+  const listUrl = new URL('/api/admin/import-cj?list=band', new URL(SYNC_URL).origin).toString();
+  const res = await fetch(listUrl, { headers: { 'x-admin-password': ADMIN_PASSWORD } });
+  const j = await res.json().catch(() => null);
+  if (!res.ok || !j?.ok) {
+    throw new Error(`سحب النطاق فشل (HTTP ${res.status} — ${j?.error ?? 'بلا تفاصيل'})`);
+  }
+  const rows = Array.isArray(j.rows) ? j.rows : [];
+  console.log(`[drain] النطاق المحجوز ${j.band?.[0] ?? BAND_BASE}–${j.band?.[1] ?? BAND_MAX}: ${j.count ?? rows.length} منتوج${rows.length >= 500 ? ' (سقف 500 — جري مرة أخرى بعد هاد الدفعة)' : ''}`);
+  if (!rows.length) {
+    console.log('[drain] ما كاين حتى منتوج حافة — الماستر و الموقع متطابقين');
+    return;
+  }
+  if (DRY) {
+    for (const r of rows) {
+      console.log(`  · id=${r.id} · "${String(r.title ?? '').slice(0, 50)}" · $${r.price} · فئة=${r.category ?? '-'} · cj=${r.cj_product_id ?? '-'}`);
+    }
+    console.log(`[drain] DRY — ${rows.length} صف كيتسحب ويلزمو يزرعو فالـ PG (جري بلا --dry باش تزرع)`);
+    return;
+  }
+  await pgConnect();
+  let drained = 0, skipped = 0, failed = 0;
+  const cols = await sql`
+    SELECT column_name FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'products'`;
+  const have = new Set(cols.map((c) => c.column_name));
+  for (const r of rows) {
+    const tag = `[drain] id=${r.id}`;
+    try {
+      const pid = String(r.cj_product_id ?? '').trim();
+      const dup = pid
+        ? await sql`SELECT id FROM products WHERE cj_product_id = ${pid} OR id = ${Math.trunc(Number(r.id))} LIMIT 1`
+        : await sql`SELECT id FROM products WHERE id = ${Math.trunc(Number(r.id))} LIMIT 1`;
+      if (dup.length) {
+        console.log(`${tag} ← مكيّن فالـ PG من قبل (id=${dup[0].id}) — تخطّيت`);
+        skipped++;
+        continue;
+      }
+      const use = PG_COLS_ORDER.filter((c) => have.has(c) && r[c] !== undefined);
+      const values = use.map((c) => {
+        const v = r[c];
+        if (JSON_KEYS.includes(c) && typeof v === 'string') { try { return JSON.parse(v); } catch { return v; } }
+        return v;
+      });
+      const ph = use.map((_, i) => `$${i + 1}`).join(', ');
+      const ins = await sql(
+        `INSERT INTO products (${use.join(', ')}) VALUES (${ph}) ON CONFLICT (id) DO NOTHING RETURNING id`,
+        values,
+      );
+      if (ins.length) {
+        drained++;
+        console.log(`${tag} ← "${String(r.title ?? '').slice(0, 50)}" · $${r.price} → PG ✓ (المعرف الحرفي ${ins[0].id})`);
+      } else {
+        skipped++;
+        console.log(`${tag} ← ON CONFLICT — تخطّيت`);
+      }
+    } catch (e) {
+      failed++;
+      console.error(`${tag} ← فشل: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  // حماية الـ sequence — إلا كان products عندو serial/identity، نرفعو فوق أعلى معرف
+  // باش أي INSERT مستقبل بـ nextval ما يصادمش المعرفات المزروعة
+  try {
+    await sql(
+      `SELECT setval(pg_get_serial_sequence('products', 'id'), (SELECT MAX(id) FROM products))`,
+    );
+    console.log('[drain] sequence كيغطي أعلى معرف ✓');
+  } catch {
+    // بلا sequence — عادي (الـ CLI كيخصص المعرفات بـ MAX+1 يدوياً)
+  }
+  console.log(`\n[drain] النتيجة: تزرعو ${drained} · تخطّاو ${skipped} · فشلو ${failed}`);
+  console.log('[drain] الماستر و الموقع ولاو متطابقين بذول المعرفات — السينك كيكمّل عادي (NOTIFY → watcher → upsert نفس الصف)');
+}
+
 // ─── main ───
+if (DRAIN) {
+  try {
+    await drainBand();
+  } catch (e) {
+    console.error(`[drain] FATAL: ${e instanceof Error ? e.message : String(e)}`);
+    if (sql) await sql.end({ timeout: 5 }).catch(() => {});
+    process.exit(1);
+  }
+  if (sql) await sql.end({ timeout: 5 });
+  process.exit(0);
+}
 const lines = readFileSync(file, 'utf8').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 const seen = new Set();
 const jobs = [];
