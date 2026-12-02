@@ -25,7 +25,9 @@ import {
   normalizeUrl,
   sanitizeDescription,
   calculateSellingPrice,
+  parseImageList,
   cjFetch,
+  fetchCjReviews,
 } from './cf-cj';
 
 export const BAND_BASE = 1_900_000_000;
@@ -270,4 +272,230 @@ export function mapProduct(
 /** slug صالح للكتابة فـ products.category — نفس قاعدة adminSetProductCategory */
 export function isValidCategorySlug(slug: string): boolean {
   return /^[a-z0-9-]{1,80}$/.test(slug);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Browse CJ by category (no links) — direct sourcing like the massSync engine.
+// Source of category ids: the site's own D1 tree (categories.cj_category_id on the
+// 578 leaves) — same tree the owner manages, zero extra CJ points for the tree.
+// listV2 = 50pt/request — owner-triggered only, ≤10 leaves per request (live-tested:
+// comma-join + orderBy/sort/verifiedWarehouse/startSellPrice/endSellPrice/
+// startWarehouseInventory all accepted, code 200).
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export const BROWSE_MAX_CATS = 10;
+export const BROWSE_MAX_SIZE = 40;
+
+export interface BrowseParams {
+  cats: string[];
+  page: number;
+  size: number;
+  verified: boolean;
+  minListed: number;
+  minStock: number;
+  maxDays: number;
+  minPrice: number;
+  maxPrice: number;
+  orderBy: number; // listV2: 0 best match · 1 listing count · 2 sell price · 3 create · 4 inventory
+}
+
+export interface BrowseItem {
+  pid: string;
+  title: string;
+  image: string;
+  cost: number; // CJ cost (max of the range string) — owner-facing, never customer-facing
+  estPrice: number; // v3.1 estimate @500g (real freight lands at review/commit)
+  listedNum: number;
+  deliveryCycle: string;
+  isVideo: boolean;
+  inventory: number;
+  supplierName: string;
+  verified: boolean;
+  categoryId: string;
+}
+
+export async function fetchCjBrowse(prm: BrowseParams): Promise<{
+  items: BrowseItem[];
+  total: number;
+  page: number;
+  size: number;
+  hasMore: boolean;
+}> {
+  const query: Record<string, string | number | undefined> = {
+    page: prm.page,
+    size: prm.size,
+    orderBy: prm.orderBy,
+    sort: 'desc',
+    lv3categoryList: prm.cats.join(','),
+  };
+  if (prm.verified) query.verifiedWarehouse = 1;
+  if (prm.minStock > 0) query.startWarehouseInventory = prm.minStock;
+  if (prm.minPrice > 0) query.startSellPrice = prm.minPrice;
+  if (prm.maxPrice > 0) query.endSellPrice = prm.maxPrice;
+
+  let env: { code?: number; message?: string; data?: unknown } | null = null;
+  try {
+    const r = await cjFetch('/product/listV2', { query, timeoutMs: 20000 });
+    env = (r.data as { code?: number; message?: string; data?: unknown } | null) ?? null;
+  } catch (e) {
+    throw new Error(`CJ browse call failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (!env || (env.code !== 200 && env.code !== 0)) {
+    throw new Error(`CJ rejected the browse (code=${env?.code ?? '?'})`);
+  }
+  const d = asRec(env.data);
+  const groups = asArr(d.content);
+  // Same shape as the public bridge: content[i] = { productList, ... } (flat-shape tolerated)
+  const raw = groups.flatMap((g) => {
+    const gr = asRec(g);
+    if (Array.isArray(gr.productList)) return gr.productList;
+    return gr.id || gr.pid || gr.nameEn ? [g] : [];
+  });
+  const total = parseInt(String(d.totalRecords ?? ''), 10) || 0;
+
+  const items: BrowseItem[] = raw
+    .map((r0) => {
+      const p = asRec(r0);
+      const cost = parseMaxNumber(p.sellPrice);
+      return {
+        pid: String(p.id || p.pid || ''),
+        title: asStr(p.nameEn || p.productNameEn || '').slice(0, 200),
+        image: normalizeUrl(p.bigImage) || normalizeUrl(p.productImage) || '',
+        cost,
+        estPrice: calculateSellingPrice(cost, 500).safePrice,
+        listedNum: parseInt(String(p.listedNum ?? ''), 10) || 0,
+        deliveryCycle: asStr(p.deliveryCycle || ''),
+        isVideo: Boolean(p.isVideo),
+        inventory:
+          parseInt(String(p.totalVerifiedInventory ?? p.warehouseInventoryNum ?? ''), 10) || 0,
+        supplierName: asStr(p.supplierName || '').slice(0, 80),
+        verified: parseInt(String(p.verifiedWarehouse ?? ''), 10) === 1,
+        categoryId: asStr(p.categoryId || ''),
+      };
+    })
+    .filter((it) => it.pid)
+    // Free post-filters (listV2 has no minListedNum / maxDelivery server params) —
+    // fail-open on unknown values, same philosophy as massSync v2 post-filters.
+    .filter((it) => (prm.minListed > 0 && it.listedNum > 0 ? it.listedNum >= prm.minListed : true))
+    .filter((it) => {
+      if (prm.maxDays <= 0 || !it.deliveryCycle) return true;
+      const days = it.deliveryCycle
+        .split('-')
+        .map((x) => parseFloat(x))
+        .filter(Number.isFinite);
+      return !(days.length && Math.max(...days) > prm.maxDays);
+    });
+
+  return {
+    items,
+    total,
+    page: prm.page,
+    size: prm.size,
+    hasMore: prm.page * prm.size < Math.min(total, 6000) && raw.length >= prm.size,
+  };
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Quality gates — massSync v5 layers (L1 supplier / L3 premium / reviews) ported
+// to the edge, applied on /product/query detail fields at preview & commit time.
+// Unknown values fail-open (manual owner flow — every card is reviewed by a human).
+// ═══════════════════════════════════════════════════════════════════════════════
+
+export interface GateChecks {
+  minCost: number; // CJ cost floor ($)
+  minDescLen: number; // sanitized description length
+  minImages: number; // gallery images (no variant images)
+  rejectUnsold: boolean; // CJ "isUnsold" = slow-mover flag
+  maxDisputeRate: number; // supplier quality dispute rate (0.02 = 2%)
+  minLogisticScore: number;
+  minServiceScore: number;
+  excludeMajorMarkets: boolean; // supplier excludes US/GB/FR
+  minComments: number; // reviews precheck (free endpoint) — 0 = off
+}
+
+export const GATE_PRESETS = {
+  premium: {
+    minCost: 2.5,
+    minDescLen: 300,
+    minImages: 3,
+    rejectUnsold: true,
+    maxDisputeRate: 0.02,
+    minLogisticScore: 4.0,
+    minServiceScore: 4.0,
+    excludeMajorMarkets: true,
+    minComments: 1,
+  },
+  standard: {
+    minCost: 1.0,
+    minDescLen: 100,
+    minImages: 2,
+    rejectUnsold: true,
+    maxDisputeRate: 0,
+    minLogisticScore: 0,
+    minServiceScore: 0,
+    excludeMajorMarkets: false,
+    minComments: 0,
+  },
+  none: {
+    minCost: 0,
+    minDescLen: 0,
+    minImages: 0,
+    rejectUnsold: false,
+    maxDisputeRate: 0,
+    minLogisticScore: 0,
+    minServiceScore: 0,
+    excludeMajorMarkets: false,
+    minComments: 0,
+  },
+} as const satisfies Record<string, GateChecks>;
+
+export type GatePresetName = keyof typeof GATE_PRESETS;
+
+export function isGatePreset(v: unknown): v is GatePresetName {
+  return v === 'premium' || v === 'standard' || v === 'none';
+}
+
+/** Detail-level gates — returns a machine rejection reason, or null when the product passes. */
+export function applyQualityGates(p: Record<string, unknown>, g: GateChecks): string | null {
+  if (g.minCost > 0) {
+    const cost = parseMaxNumber(p.sellPrice);
+    if (cost > 0 && cost < g.minCost) return 'cost_below_floor';
+  }
+  if (g.rejectUnsold && (String(p.isUnsold ?? '') === '1' || String(p.isUnsoldVariant ?? '') === '1')) {
+    return 'unsold_product';
+  }
+  if (g.minDescLen > 0 && sanitizeDescription(p.description).length < g.minDescLen) {
+    return 'description_thin';
+  }
+  if (g.minImages > 0 && parseImageList(p, { includeVariantImages: false }).length < g.minImages) {
+    return 'too_few_images';
+  }
+  if (g.maxDisputeRate > 0) {
+    const dr = parseFloat(String(p.qualityDisputeRate ?? ''));
+    if (Number.isFinite(dr) && dr > g.maxDisputeRate) return 'supplier_dispute_high';
+  }
+  if (g.minLogisticScore > 0) {
+    const ls = parseFloat(String(p.logisticScore ?? ''));
+    if (Number.isFinite(ls) && ls > 0 && ls < g.minLogisticScore) return 'supplier_logistic_low';
+  }
+  if (g.minServiceScore > 0) {
+    const ss = parseFloat(String(p.serviceScore ?? ''));
+    if (Number.isFinite(ss) && ss > 0 && ss < g.minServiceScore) return 'supplier_service_low';
+  }
+  if (g.excludeMajorMarkets) {
+    const ex = asArr(p.excludeCountries).map((x) => String(x).toUpperCase());
+    if (ex.includes('US') || ex.includes('GB') || ex.includes('FR')) return 'excluded_major_market';
+  }
+  return null;
+}
+
+/** Free reviews precheck (/product/productComments = 0 points) — null = unverifiable → fail-open. */
+export async function fetchCjCommentsTotal(pid: string): Promise<number | null> {
+  try {
+    const r = await fetchCjReviews(pid, { page: 1, size: 1 });
+    const t = parseInt(String((r as { total?: unknown }).total ?? ''), 10);
+    return Number.isFinite(t) && t >= 0 ? t : null;
+  } catch {
+    return null;
+  }
 }

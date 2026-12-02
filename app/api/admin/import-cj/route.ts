@@ -29,6 +29,13 @@ import {
   BAND_BASE,
   BAND_MAX,
   MAX_PER_REQUEST,
+  fetchCjBrowse,
+  BROWSE_MAX_CATS,
+  BROWSE_MAX_SIZE,
+  GATE_PRESETS,
+  isGatePreset,
+  applyQualityGates,
+  fetchCjCommentsTotal,
 } from '@/lib/import-cj';
 
 export const dynamic = 'force-dynamic';
@@ -52,7 +59,7 @@ function passwordAuthOk(req: Request): boolean {
 
 interface ImportResultItem {
   pid: string;
-  status: 'preview' | 'imported' | 'skipped' | 'failed';
+  status: 'preview' | 'imported' | 'skipped' | 'failed' | 'gated';
   id?: number;
   title?: string;
   price?: number;
@@ -76,12 +83,16 @@ export async function POST(request: Request) {
   if (!db) return bad('D1 binding missing', 503);
 
   const body = (await request.json().catch(() => null)) as
-    | { mode?: string; lines?: unknown; category?: unknown; max?: unknown }
+    | { mode?: string; lines?: unknown; category?: unknown; max?: unknown; gates?: unknown }
     | null;
   if (!body) return bad('invalid json body');
 
   const mode = String(body.mode || '').toLowerCase();
-  if (mode !== 'preview' && mode !== 'commit') return bad('mode خاصو preview ولا commit');
+  if (mode !== 'preview' && mode !== 'commit') return bad('mode must be preview or commit');
+
+  // Quality gates (massSync v5 layers) — 'none' keeps the legacy contract intact.
+  if (!isGatePreset(body.gates ?? 'none')) return bad('gates must be premium | standard | none');
+  const gates = GATE_PRESETS[(body.gates ?? 'none') as keyof typeof GATE_PRESETS];
 
   // الفئة: اختيارية — إلا توفرت كتتحقق من categories (نفس قاعدة update-category)؛
   // بلا اختيار → 'other' (نفس سلوك add-product والـ CLI).
@@ -98,7 +109,7 @@ export async function POST(request: Request) {
   if (!jobs.length) {
     return NextResponse.json({
       ok: true, mode, category, parsed: 0, rejected, results: [] as ImportResultItem[],
-      note: 'ما كاين حتى رابط صالح — صيغة: رابط CJ / pid / UUID / "pid | سعر"',
+      note: 'No valid lines — format: CJ link / pid / UUID / "pid | price"',
     });
   }
 
@@ -130,13 +141,27 @@ export async function POST(request: Request) {
   for (const job of jobs) {
     const existing = existingByPid.get(job.pid);
     if (existing !== undefined) {
-      results.push({ pid: job.pid, status: 'skipped', id: existing, reason: 'cj_product_id مكيّن من قبل' });
+      results.push({ pid: job.pid, status: 'skipped', id: existing, reason: 'already imported (cj_product_id)' });
       continue;
     }
     const fetched = await fetchCjProduct(job.pid);
     if (!fetched.ok) {
       failed++;
       results.push({ pid: job.pid, status: 'failed', error: fetched.error });
+      continue;
+    }
+    // Quality gates first — rejected products never reach mapping/writing.
+    // Reviews precheck is a free CJ call (0 points); unverifiable → fail-open.
+    if (gates.minComments > 0) {
+      const total = await fetchCjCommentsTotal(job.pid);
+      if (total !== null && total < gates.minComments) {
+        results.push({ pid: job.pid, status: 'gated', reason: 'no_reviews' });
+        continue;
+      }
+    }
+    const gateReason = applyQualityGates(fetched.product, gates);
+    if (gateReason) {
+      results.push({ pid: job.pid, status: 'gated', reason: gateReason });
       continue;
     }
     let mapped;
@@ -164,7 +189,7 @@ export async function POST(request: Request) {
       failed++;
       results.push({
         pid: job.pid, status: 'failed',
-        error: `الكتابة فشلت: ${e instanceof Error ? e.message : String(e)}`,
+        error: `Write failed: ${e instanceof Error ? e.message : String(e)}`,
       });
     }
   }
@@ -199,29 +224,95 @@ export async function POST(request: Request) {
   });
 }
 
-/** GET ?list=band | ?count=band — للـ PC CLI (--drain) — auth x-admin-password */
+/** GET ?list=cjcats | ?list=page — admin browse (session cookie) · ?list=band | ?count=band — PC CLI (x-admin-password) */
 export async function GET(request: Request) {
-  if (!passwordAuthOk(request)) return bad('Unauthorized', 401);
+  const url = new URL(request.url);
+  const wantList = url.searchParams.get('list');
+  const wantCount = url.searchParams.get('count');
+
+  // ── machine-to-machine band contract (unchanged) — PC CLI drain ──
+  if (wantList === 'band' || wantCount === 'band') {
+    if (!passwordAuthOk(request)) return bad('Unauthorized', 401);
+
+    const db = await getD1();
+    if (!db) return bad('D1 binding missing', 503);
+
+    if (wantCount === 'band') {
+      const r = await db
+        .prepare('SELECT COUNT(*) AS n FROM products WHERE id >= ? AND id <= ?')
+        .bind(BAND_BASE, BAND_MAX)
+        .first<{ n: number }>();
+      return NextResponse.json({ ok: true, band: [BAND_BASE, BAND_MAX], count: Number(r?.n ?? 0) });
+    }
+
+    const rows = await d1All(
+      db,
+      `SELECT ${D1_PRODUCT_COLUMNS.join(', ')} FROM products WHERE id >= ? AND id <= ? ORDER BY id ASC LIMIT 500`,
+      [BAND_BASE, BAND_MAX],
+    );
+    return NextResponse.json({ ok: true, band: [BAND_BASE, BAND_MAX], count: rows.length, rows });
+  }
+
+  // ── admin browse (session guard, same as search-products) ──
+  const denied = await adminGuard(request);
+  if (denied) return denied;
 
   const db = await getD1();
   if (!db) return bad('D1 binding missing', 503);
 
-  const url = new URL(request.url);
-  const wantList = url.searchParams.get('list');
-  const wantCount = url.searchParams.get('count');
-  if (wantCount === 'band') {
-    const r = await db
-      .prepare('SELECT COUNT(*) AS n FROM products WHERE id >= ? AND id <= ?')
-      .bind(BAND_BASE, BAND_MAX)
-      .first<{ n: number }>();
-    return NextResponse.json({ ok: true, band: [BAND_BASE, BAND_MAX], count: Number(r?.n ?? 0) });
+  // Source tree: every category leaf that carries a CJ id (578 today) + parent chain names.
+  if (wantList === 'cjcats') {
+    const rows = await d1All(
+      db,
+      `SELECT c.id, c.name, c.slug, c.level, c.parent_id AS parentId, c.cj_category_id AS cjCategoryId,
+              p.name AS parentName, p.slug AS parentSlug, gp.name AS gpName
+         FROM categories c
+         LEFT JOIN categories p ON c.parent_id = p.id
+         LEFT JOIN categories gp ON p.parent_id = gp.id
+        WHERE c.cj_category_id IS NOT NULL
+        ORDER BY gp.name, p.name, c.name`,
+    );
+    return NextResponse.json({ ok: true, categories: rows, count: rows.length });
   }
-  if (wantList !== 'band') return bad('استعمل ?list=band ولا ?count=band');
 
-  const rows = await d1All(
-    db,
-    `SELECT ${D1_PRODUCT_COLUMNS.join(', ')} FROM products WHERE id >= ? AND id <= ? ORDER BY id ASC LIMIT 500`,
-    [BAND_BASE, BAND_MAX],
-  );
-  return NextResponse.json({ ok: true, band: [BAND_BASE, BAND_MAX], count: rows.length, rows });
+  // Browse one page of CJ products for up to 10 leaf categories (listV2 = 50pt/request).
+  if (wantList === 'page') {
+    const cats = (url.searchParams.get('cats') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^[0-9A-Za-z-]{6,40}$/.test(s))
+      .slice(0, BROWSE_MAX_CATS);
+    if (!cats.length) return bad('cats required — at least one CJ leaf category id (max 10)');
+
+    const clamp = (raw: string | null, lo: number, hi: number, dflt: number) => {
+      const n = Math.trunc(Number(raw));
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+    };
+    const numF = (raw: string | null, hi: number) => {
+      const n = Number(raw);
+      return Number.isFinite(n) && n > 0 ? Math.min(hi, n) : 0;
+    };
+    const rawOrder = Math.trunc(Number(url.searchParams.get('orderBy')));
+    const orderBy = rawOrder >= 0 && rawOrder <= 4 ? rawOrder : 1; // default: listing count desc
+
+    try {
+      const r = await fetchCjBrowse({
+        cats,
+        page: clamp(url.searchParams.get('page'), 1, 300, 1),
+        size: clamp(url.searchParams.get('size'), 5, BROWSE_MAX_SIZE, 24),
+        verified: url.searchParams.get('verified') === '1',
+        minListed: clamp(url.searchParams.get('minListed'), 0, 1_000_000, 0),
+        minStock: clamp(url.searchParams.get('minStock'), 0, 1_000_000, 0),
+        maxDays: clamp(url.searchParams.get('maxDays'), 0, 90, 0),
+        minPrice: numF(url.searchParams.get('minPrice'), 10_000),
+        maxPrice: numF(url.searchParams.get('maxPrice'), 10_000),
+        orderBy,
+      });
+      return NextResponse.json({ ok: true, ...r });
+    } catch (e) {
+      return bad(`CJ browse failed: ${e instanceof Error ? e.message : String(e)}`, 502);
+    }
+  }
+
+  return bad('use ?list=cjcats | ?list=page (session) or ?list=band | ?count=band (password)');
 }
