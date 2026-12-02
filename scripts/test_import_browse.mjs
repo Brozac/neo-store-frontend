@@ -58,6 +58,12 @@ async function api(pathname, { method = 'GET', body, pw, badPw } = {}) {
 }
 
 // ═══ 1. guards ═══
+let bandCountBefore = null;
+{
+  const r0 = await api('/api/admin/import-cj?count=band', { pw: true });
+  bandCountBefore = Number(r0.json?.count ?? 0); // owner's real imports live in the band — never assume empty
+}
+
 {
   const r = await api('/api/admin/import-cj?list=cjcats');
   check('GET cjcats without session → 401', r.status === 401, `HTTP ${r.status}`);
@@ -324,8 +330,10 @@ for (const [label, id] of [['manual', bandId], ['auto', autoBandId]]) {
   check(`after cleanup (${label}) → 404 (cache-buster)`, res.status === 404, `HTTP ${res.status}`);
 }
 {
+  // Band holds the owner's real imports (24 products since 2 Dec) — the invariant
+  // is "no test residue", i.e. count unchanged from the start of this run.
   const r = await api('/api/admin/import-cj?count=band', { pw: true });
-  check('band back to empty', r.json?.count === 0, `count=${r.json?.count}`);
+  check('band unchanged (no test residue)', r.json?.count === bandCountBefore, `count=${r.json?.count} · before=${bandCountBefore}`);
 }
 
 // ═══ summary ═══
