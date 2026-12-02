@@ -130,7 +130,7 @@ export default function DisputesPage() {
 
   return (
     <AdminShell
-      title="CJ Arbitration & Claims — النزاعات"
+      title="CJ Arbitration & Claims"
       subtitle="Disputes · refunds · carrier tracking terminal"
     >
       <div className="max-w-5xl mx-auto">

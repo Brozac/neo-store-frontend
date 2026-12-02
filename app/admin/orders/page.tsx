@@ -142,21 +142,21 @@ export default function OrdersHubPage() {
   const queueCards = [
     {
       id: 'baridi', href: '/admin/baridimob', icon: '🇩🇿', title: 'BaridiMob Verification',
-      ar: 'التحقق من إيصالات باريديموب', count: queues.baridi,
+      count: queues.baridi,
       actionLabel: 'Verify receipts',
       hot: (queues.baridi ?? 0) > 0,
       tone: '#C86F4E',
     },
     {
       id: 'failed', href: '/admin/failed-orders', icon: '🚨', title: 'Failed in CJ',
-      ar: 'طلبات فشل التجهيز الآلي', count: queues.failed,
+      count: queues.failed,
       actionLabel: 'Rescue orders',
       hot: (queues.failed ?? 0) > 0,
       tone: '#DC2626',
     },
     {
       id: 'disputes', href: '/admin/disputes', icon: '⚖️', title: 'CJ Disputes',
-      ar: 'نزاعات وتحكيم CJ', count: queues.disputes,
+      count: queues.disputes,
       actionLabel: 'Arbitrate claims',
       hot: (queues.disputes ?? 0) > 0,
       tone: '#D97706',
@@ -165,7 +165,7 @@ export default function OrdersHubPage() {
 
   return (
     <AdminShell
-      title="Orders Hub — مركز الطلبات"
+      title="Orders Hub"
       subtitle="Unified queues · logistics radar · item inspector"
     >
       <div className="max-w-6xl mx-auto space-y-6">
@@ -208,8 +208,7 @@ export default function OrdersHubPage() {
                 {q.count === null ? <span className="text-gray-300">—</span> : q.count}
               </p>
               <h3 className="font-bold text-temu-black text-sm mt-2">{q.title}</h3>
-              <p className="text-[11px] text-gray-500">{q.ar}</p>
-              <p className="text-[11px] font-bold mt-2" style={{ color: q.tone }}>{q.actionLabel} &rarr;</p>
+                            <p className="text-[11px] font-bold mt-2" style={{ color: q.tone }}>{q.actionLabel} &rarr;</p>
             </button>
           ))}
         </div>

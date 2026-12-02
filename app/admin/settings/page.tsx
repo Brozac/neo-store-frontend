@@ -88,7 +88,7 @@ export default function StoreSettingsPage() {
 
   return (
     <AdminShell
-      title="Store Settings — إعدادات المتجر"
+      title="Store Settings"
       subtitle="Storefront behavior · integrations · webhooks"
     >
       <div className="max-w-4xl mx-auto space-y-6">

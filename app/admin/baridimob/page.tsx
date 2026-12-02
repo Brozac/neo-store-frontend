@@ -120,7 +120,7 @@ export default function BaridiMobOrdersAdmin() {
 
   return (
     <AdminShell
-      title="BaridiMob Verification — التحقق اليدوي"
+      title="BaridiMob Verification"
       subtitle="Algeria Gateway · BaridiMob / CCP receipts · dispatch to CJ"
     >
       <div className="max-w-5xl mx-auto">

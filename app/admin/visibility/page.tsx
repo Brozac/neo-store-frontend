@@ -231,7 +231,7 @@ export default function VisibilityControlPage() {
 
   return (
     <AdminShell
-      title="Visibility Control — التحكم في الظهور"
+      title="Visibility Control"
       subtitle="Hide any homepage section, product category or site branch — live for every visitor"
     >
       <div className="max-w-4xl mx-auto space-y-6 pb-24">
@@ -299,7 +299,7 @@ export default function VisibilityControlPage() {
               {/* ═══ 2. أقسام المنتوجات ═══ */}
               <div className="bg-white rounded-2xl p-6 sm:p-8 border border-temu-gray-border-light shadow-xs">
                 <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
-                  <h2 className="text-base font-black text-temu-black">🗂️ Product categories — الأقسام</h2>
+                  <h2 className="text-base font-black text-temu-black">🗂️ Product categories</h2>
                   <span className={`text-xs font-black px-2.5 py-1 rounded-full ${hiddenCount ? 'bg-red-50 text-red-500 border border-red-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'}`}>
                     {hiddenCount} hidden
                   </span>
@@ -355,7 +355,7 @@ export default function VisibilityControlPage() {
               {/* ═══ 3. فروع الموقع ═══ */}
               <div className="bg-white rounded-2xl p-6 sm:p-8 border border-temu-gray-border-light shadow-xs">
                 <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
-                  <h2 className="text-base font-black text-temu-black">🌿 Site branches — الفروع</h2>
+                  <h2 className="text-base font-black text-temu-black">🌿 Site branches</h2>
                   <span className={`text-xs font-black px-2.5 py-1 rounded-full ${hiddenBranchCount ? 'bg-red-50 text-red-500 border border-red-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'}`}>
                     {hiddenBranchCount} hidden
                   </span>

@@ -27,7 +27,7 @@ export default function PaymentSettingsPage() {
       const res = await adminApi.get('/admin/payment-gateways');
       setGateways(res.data);
     } catch {
-      setError('فشل تحميل طرق الدفع.');
+      setError('Failed to load payment gateways.');
     } finally {
       setLoading(false);
     }
@@ -42,7 +42,7 @@ export default function PaymentSettingsPage() {
     try {
       await adminApi.patch(`/admin/payment-gateways/${key}`, { enabled: !currentEnabled });
     } catch {
-      setError(`فشل تحديث ${key}.`);
+      setError(`Failed to update ${key}.`);
       setGateways(prev => prev.map(g => g.gateway_key === key ? { ...g, enabled: currentEnabled } : g));
     } finally {
       setTogglingKey(null);
@@ -50,27 +50,27 @@ export default function PaymentSettingsPage() {
   };
 
   if (loading) {
-    return <div className="p-6 text-sm text-gray-500">جاري التحميل...</div>;
+    return <div className="p-6 text-sm text-gray-500">Loading...</div>;
   }
 
   return (
     <AdminShell
-      title="Payment Gateways — بوابات الدفع"
-      subtitle="تشغيل/إيقاف طرق الدفع عند Checkout — كتطبق مباشرة على جميع الزوار"
+      title="Payment Gateways"
+      subtitle="Enable/disable checkout gateways — applied instantly to all visitors"
     >
       <div className="max-w-2xl mx-auto">
 
         <div className="bg-white p-6 rounded-2xl border border-temu-gray-border-light shadow-sm">
-          <h1 className="text-xl font-black text-temu-black mb-1">طرق الدفع</h1>
+          <h1 className="text-xl font-black text-temu-black mb-1">Payment Gateways</h1>
           <p className="text-xs text-gray-500 mb-4">
-            فعّل أو عطّل بوابات الدفع الظاهرة في صفحة الدفع (checkout) — بدون أي تعديل في الكود.
+            Toggle the gateways shown at checkout — no code changes needed.
           </p>
 
           {/* 🆕 v1.1 — in-flight awareness (flag is UI-only — backend verify independent) */}
           <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-5">
             <p className="text-[10px] text-amber-700 font-bold">
-              ⚠️ ملاحظة: تعطيل أي بوابة دفع يخفيها فقط في صفحة الدفع (checkout).
-              المدفوعات الجارية بالفعل (في انتظار التحقق) كتكمّل المعالجة بشكل عادي.
+              Note: disabling a gateway only hides it at checkout.
+              In-flight payments (pending verification) continue processing normally.
             </p>
           </div>
 
@@ -86,7 +86,7 @@ export default function PaymentSettingsPage() {
                 <button
                   onClick={() => handleToggle(g.gateway_key, g.enabled)}
                   disabled={togglingKey === g.gateway_key}
-                  aria-label={`تشغيل/إيقاف ${g.display_name}`}
+                  aria-label={`Toggle ${g.display_name}`}
                   className={`relative w-12 h-6 rounded-full transition-colors cursor-pointer disabled:opacity-50 ${g.enabled ? 'bg-emerald-500' : 'bg-gray-300'}`}
                 >
                   <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${g.enabled ? 'translate-x-6' : 'translate-x-0'}`} />
@@ -97,7 +97,7 @@ export default function PaymentSettingsPage() {
 
           {/* 🆕 v1.1 — audit note */}
           <p className="text-[10px] text-gray-400 mt-5 text-center">
-            التغييرات كتطبق مباشرة على جميع الزوار.
+            Changes apply instantly to all visitors.
           </p>
         </div>
       </div>

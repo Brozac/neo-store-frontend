@@ -143,7 +143,7 @@ export default function FailedOrdersAdmin() {
 
   return (
     <AdminShell
-      title="Failed & Manual Orders Queue — أطابور الإنقاذ"
+      title="Rescue Queue"
       subtitle="Paid orders stalled in automated CJ fulfillment · HALT 7-day window"
     >
       <div className="max-w-5xl mx-auto">

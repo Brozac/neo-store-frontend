@@ -257,7 +257,7 @@ function ManageProductsContent() {
 
   return (
     <AdminShell
-      title="Inventory Management — إدارة المنتجات"
+      title="Inventory Management"
       subtitle="Prices · stock · lightning deals · categories · reviews"
     >
       <div className="max-w-5xl mx-auto">

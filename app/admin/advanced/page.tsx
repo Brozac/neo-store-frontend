@@ -130,7 +130,7 @@ export default function AdvancedDashboard() {
 
   return (
     <AdminShell
-      title="CJ Financial Engine — المحرك المالي"
+      title="CJ Financial Engine"
       subtitle="Deep Systems · COGS · Parcel Consolidation · Carrier Makeup"
     >
       <div className="max-w-5xl mx-auto">

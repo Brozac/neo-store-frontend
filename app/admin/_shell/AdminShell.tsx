@@ -2,12 +2,13 @@
 
 /**
  * ═══════════════════════════════════════════════════════════════════
- * 🛰️ LACLARC OPERATIONS SHELL — غرفة العمليات الموحدة (OpCenter v2)
+ * LACLARC OPERATIONS SHELL — unified operations room (OpCenter v2)
  * ═══════════════════════════════════════════════════════════════════
- * هيكل واحد لكل صفحات /admin: سايدبار قيادة + توببار تليمتري حي.
- * - عدادات الأطابور حية كل 90 ثانية — null = مجهول (لا نكذب بـ 0 — DRS Tenet 3)
- * - toLocale* دائماً بعد الـ mount أو بـ suppressHydrationWarning (درس F#59)
- * - 401/403 → adminApi interceptor يوجّه لـ /admin/login تلقائياً
+ * One shell for every /admin page: command sidebar + live telemetry topbar.
+ * - Queue counters poll every 90s — null = unknown (never fake a 0 — DRS Tenet 3)
+ * - toLocale* always after mount or with suppressHydrationWarning (F#59 lesson)
+ * - 401/403 → adminApi interceptor redirects to /admin/login automatically
+ * - English-only: Arabic is forbidden anywhere in /admin (owner rule)
  * ═══════════════════════════════════════════════════════════════════
  */
 
@@ -16,7 +17,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import adminApi from '../../utils/adminApi';
 
 interface QueueCounts {
-  baridi: number | null;   // null = مجهول — لا نكذب بـ 0
+  baridi: number | null;   // null = unknown — never fake a 0
   failed: number | null;
   disputes: number | null;
   ping: number;
@@ -28,52 +29,46 @@ interface NavItem {
   id: string;
   href: string;
   label: string;
-  ar: string;
   icon: string;
   badge?: (c: QueueCounts) => number | null;
   badgeTone?: 'alert' | 'warn';
 }
 
 interface NavGroup {
-  ar: string;
   en: string;
   items: NavItem[];
 }
 
 const NAV: NavGroup[] = [
   {
-    ar: 'القيادة',
     en: 'COMMAND',
     items: [
-      { id: 'home', href: '/admin', label: 'Operations Room', ar: 'غرفة القيادة', icon: '⚡' },
-      { id: 'orders', href: '/admin/orders', label: 'Orders Hub', ar: 'مركز الطلبات', icon: '📦' },
-      { id: 'settings', href: '/admin/settings', label: 'Store Settings', ar: 'إعدادات المتجر', icon: '⚙️' },
-      { id: 'visibility', href: '/admin/visibility', label: 'Visibility Control', ar: 'التحكم في الظهور', icon: '👁️' },
+      { id: 'home', href: '/admin', label: 'Operations Room', icon: '⚡' },
+      { id: 'orders', href: '/admin/orders', label: 'Orders Hub', icon: '📦' },
+      { id: 'settings', href: '/admin/settings', label: 'Store Settings', icon: '⚙️' },
+      { id: 'visibility', href: '/admin/visibility', label: 'Visibility Control', icon: '👁️' },
     ],
   },
   {
-    ar: 'الأطابور',
     en: 'QUEUES',
     items: [
-      { id: 'baridimob', href: '/admin/baridimob', label: 'BaridiMob Queue', ar: 'أطابور باريديموب', icon: '🇩🇿', badge: c => c.baridi, badgeTone: 'alert' },
-      { id: 'failed-orders', href: '/admin/failed-orders', label: 'Failed in CJ', ar: 'الفاشلة', icon: '🚨', badge: c => c.failed, badgeTone: 'alert' },
-      { id: 'disputes', href: '/admin/disputes', label: 'Disputes', ar: 'النزاعات', icon: '⚖️', badge: c => c.disputes, badgeTone: 'warn' },
+      { id: 'baridimob', href: '/admin/baridimob', label: 'BaridiMob Queue', icon: '🇩🇿', badge: c => c.baridi, badgeTone: 'alert' },
+      { id: 'failed-orders', href: '/admin/failed-orders', label: 'Failed in CJ', icon: '🚨', badge: c => c.failed, badgeTone: 'alert' },
+      { id: 'disputes', href: '/admin/disputes', label: 'Disputes', icon: '⚖️', badge: c => c.disputes, badgeTone: 'warn' },
     ],
   },
   {
-    ar: 'الكتالوگ',
     en: 'CATALOG',
     items: [
-      { id: 'manage', href: '/admin/manage', label: 'Products', ar: 'المنتجات', icon: '🛍️' },
-      { id: 'import', href: '/admin/import', label: 'Import Products', ar: 'استيراد المنتجات', icon: '📥' },
-      { id: 'payment-settings', href: '/admin/payment-settings', label: 'Payment Gateways', ar: 'بوابات الدفع', icon: '💳' },
+      { id: 'manage', href: '/admin/manage', label: 'Products', icon: '🛍️' },
+      { id: 'import', href: '/admin/import', label: 'Import Products', icon: '📥' },
+      { id: 'payment-settings', href: '/admin/payment-settings', label: 'Payment Gateways', icon: '💳' },
     ],
   },
   {
-    ar: 'الأنظمة',
     en: 'ENGINES',
     items: [
-      { id: 'advanced', href: '/admin/advanced', label: 'CJ Financial Engine', ar: 'المحرك المالي CJ', icon: '🛠️' },
+      { id: 'advanced', href: '/admin/advanced', label: 'CJ Financial Engine', icon: '🛠️' },
     ],
   },
 ];
@@ -128,7 +123,7 @@ export default function AdminShell({
 
   const pollTelemetry = useCallback(async () => {
     const t0 = Date.now();
-    // فشل وحدة ما ما يطيحش الباقي — كل أطابور مستقل (fail-visible: null)
+    // one failure never takes down the rest — every queue is independent (fail-visible: null)
     const [baridiRes, failedRes, disputesRes] = await Promise.all([
       adminApi.get('/admin/manual-orders').then(r => r.data).catch(() => null),
       adminApi.get('/admin/failed-orders').then(r => r.data).catch(() => null),
@@ -165,12 +160,12 @@ export default function AdminShell({
     return () => clearInterval(t);
   }, [pollTelemetry]);
 
-  // إغلاق الدروار عند تغيير الصفحة
+  // close the drawer on navigation
   useEffect(() => { setDrawerOpen(false); }, [pathname]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
-    // 🩹 F-H2: مسح علامة الmiddleware مع الكوكي الخادمي
+    // F-H2: clear the middleware hint along with the session cookie
     try { await adminApi.post('/admin/logout'); } finally {
       document.cookie = 'admin_hint=; path=/; SameSite=Lax; max-age=0';
       router.push('/admin/login');
@@ -187,7 +182,7 @@ export default function AdminShell({
           </div>
           <div className="min-w-0">
             <p className="text-white font-black text-sm tracking-wide leading-tight">LACLARC OPS</p>
-            <p className="text-white/40 text-[10px] uppercase tracking-widest font-bold">غرفة العمليات v2</p>
+            <p className="text-white/40 text-[10px] uppercase tracking-widest font-bold">Operations v2</p>
           </div>
         </div>
       </div>
@@ -197,7 +192,7 @@ export default function AdminShell({
         {NAV.map(group => (
           <div key={group.en}>
             <p className="px-3 mb-2 text-[10px] font-black uppercase tracking-[0.18em] text-white/35">
-              {group.en} <span className="text-white/25 font-bold normal-case tracking-normal">· {group.ar}</span>
+              {group.en}
             </p>
             <div className="space-y-1">
               {group.items.map(item => {
@@ -217,7 +212,6 @@ export default function AdminShell({
                     <span className="text-base shrink-0 w-5 text-center">{item.icon}</span>
                     <span className="flex-1 min-w-0">
                       <span className="block text-[13px] font-bold leading-tight truncate">{item.label}</span>
-                      <span className={`block text-[10px] leading-tight ${active ? 'text-white/60' : 'text-white/35'}`}>{item.ar}</span>
                     </span>
                     {badgeVal !== null && (
                       <span className={`shrink-0 min-w-6 h-6 px-1.5 rounded-full text-[11px] font-black flex items-center justify-center ${

@@ -441,7 +441,7 @@ const handleSubmit = async (e: React.FormEvent) => {
   return (
     <AdminShell
       title="Laclarc Operations Room"
-      subtitle="Enterprise Command Center · غرفة العمليات الشاملة"
+      subtitle="Enterprise Command Center"
     >
       <div className="max-w-6xl mx-auto">
 
