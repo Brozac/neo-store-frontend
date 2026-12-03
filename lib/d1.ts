@@ -20,6 +20,8 @@ export interface D1PreparedStatementLike {
 }
 export interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
+  /** catpath-fix — D1 batch (كتابات مجمعة) — اختياري: التطبيقات الأخرى بلا batch = fallback فردي */
+  batch?(statements: unknown[]): Promise<unknown>;
 }
 
 let cachedD1: D1DatabaseLike | null | undefined;

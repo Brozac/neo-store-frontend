@@ -198,13 +198,18 @@ let autoTargetsSeen = 0;
   const previews = rs.filter((x) => x.status === 'preview');
   autoTargetsSeen = previews.filter((x) => x.target?.method === 'cj-map').length;
   const slugOk = previews.every((x) => /^[a-z0-9-]{1,80}$/.test(String(x.target?.slug || '')));
+  // catpath-fix: كل target كيشيل path كامل (l1/l2/l3) كيسالي بالـ slug نفسه
+  const pathOk = previews.every((x) => {
+    const p = String(x.target?.path || '');
+    return p.length > 0 && p.endsWith(String(x.target?.slug || '')) && !p.startsWith('/') && !p.endsWith('/');
+  });
   const methodOk = previews.every((x) => ['cj-map', 'keyword', 'fallback'].includes(x.target?.method));
-  const ok = r.status === 200 && r.json?.category === 'auto' && previews.length >= 1 && slugOk && methodOk && autoTargetsSeen >= 1;
+  const ok = r.status === 200 && r.json?.category === 'auto' && previews.length >= 1 && slugOk && pathOk && methodOk && autoTargetsSeen >= 1;
   const byMethod = previews.reduce((m, x) => m.set(x.target.method, (m.get(x.target.method) || 0) + 1), new Map());
   check(
     "POST preview category='auto' → targets resolved (cj-map authoritative)",
     ok,
-    ok ? `previews=${previews.length} · methods=${[...byMethod].map(([k, v]) => `${k}:${v}`).join(' ')} · first→${previews[0]?.target?.slug}` : `HTTP ${r.status} · category=${r.json?.category} · ${JSON.stringify(rs[0]).slice(0, 140)}`,
+    ok ? `previews=${previews.length} · methods=${[...byMethod].map(([k, v]) => `${k}:${v}`).join(' ')} · first→${previews[0]?.target?.path}` : `HTTP ${r.status} · category=${r.json?.category} · ${JSON.stringify(rs[0]).slice(0, 140)}`,
   );
 }
 
@@ -264,6 +269,7 @@ let committedPid = null;
 //     imported with category:'auto' must land EXACTLY where the engine decided. ═══
 let autoBandId = null;
 let autoTargetSlug = null;
+let autoTargetPath = null;
 {
   for (const pid of candidates.slice(0, 5)) {
     const r = await api('/api/admin/import-cj', {
@@ -274,10 +280,11 @@ let autoTargetSlug = null;
     if (r.status === 200 && item?.status === 'imported' && item?.target?.slug) {
       autoBandId = Number(item.id);
       autoTargetSlug = item.target.slug;
+      autoTargetPath = String(item.target.path || item.target.slug);
       check(
         'commit category=auto → imported + target decided',
         true,
-        `pid=${pid.slice(0, 6)}… id=${autoBandId} · → ${autoTargetSlug} (${item.target.method}) · autoMethods=${JSON.stringify(r.json.autoMethods)}`,
+        `pid=${pid.slice(0, 6)}… id=${autoBandId} · → ${autoTargetPath} (${item.target.method}) · autoMethods=${JSON.stringify(r.json.autoMethods)}`,
       );
       break;
     }
@@ -285,15 +292,41 @@ let autoTargetSlug = null;
   }
   check('auto commit landed in the band', autoBandId !== null, `autoBandId=${autoBandId}`);
 }
-if (autoBandId && autoTargetSlug) {
+if (autoBandId && autoTargetPath) {
   const res = await fetch(`${BASE}/api/products/${autoBandId}?cb=${Date.now()}`);
   const j = await res.json().catch(() => null);
   const p = j?.product ?? j ?? {};
-  const ok = res.status === 200 && String(p.category) === autoTargetSlug;
+  // catpath-fix: المخزون هو المسار الكامل (نفس فورما الماستر) — ماشي leaf فقط
+  const ok = res.status === 200 && String(p.category) === autoTargetPath;
   check(
-    'GET /api/products/{autoBandId} → category === decided target (zero manual picking)',
+    'GET /api/products/{autoBandId} → category === decided full path (zero manual picking)',
     ok,
-    ok ? `category=${p.category} · target=${autoTargetSlug} · price=${p.price}` : `HTTP ${res.status} · category=${p.category} · expected=${autoTargetSlug}`,
+    ok ? `category=${p.category} · target=${autoTargetPath} · price=${p.price}` : `HTTP ${res.status} · category=${p.category} · expected=${autoTargetPath}`,
+  );
+}
+
+// ═══ 7c. catpath-fix regression — storefront placement (the owner's complaint):
+//     الفئة بالمسار الكامل كتخدم حي (كانت كترمي 500: LIKE or GLOB pattern too
+//     complex — حد D1 50 بايت على طول الـ pattern) والمنتوج المستورد كيبان
+//     فالصفحة ديالو بالضبط. ═══
+if (autoBandId && autoTargetPath) {
+  const enc = encodeURIComponent(autoTargetPath);
+  const longPathLen = autoTargetPath.length;
+  const c1 = await fetch(`${BASE}/api/products?category=${enc}&count=1&cb=${Date.now()}`);
+  const j1 = await c1.json().catch(() => null);
+  const okCount = c1.status === 200 && Number(j1?.count ?? 0) >= 1;
+  check(
+    'storefront count for the full-path category → number ≥1 (was 500 on >49-char paths)',
+    okCount,
+    okCount ? `path=${autoTargetPath} (${longPathLen} chars) → count=${j1?.count}` : `HTTP ${c1.status} · ${JSON.stringify(j1).slice(0, 100)}`,
+  );
+  const c2 = await fetch(`${BASE}/api/products?category=${enc}&page=1&cb=${Date.now()}`);
+  const rows2 = await c2.json().catch(() => null);
+  const hasImported = Array.isArray(rows2) && rows2.some((x) => Number(x.id) === autoBandId);
+  check(
+    'storefront page for the full-path category → imported product visible in its place',
+    c2.status === 200 && hasImported,
+    hasImported ? `id=${autoBandId} in its page (${rows2.length} rows · path=${longPathLen} chars)` : `HTTP ${c2.status} · rows=${Array.isArray(rows2) ? rows2.length : 'ERR'}`,
   );
 }
 

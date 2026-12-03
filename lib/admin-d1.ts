@@ -267,14 +267,27 @@ export async function adminSetProductCategory(
   if (!slug || !/^[a-z0-9-]{1,80}$/.test(slug)) return { ok: false, error: 'bad_category' };
   const cat = await d1First(db, 'SELECT id, slug FROM categories WHERE slug = ? LIMIT 1', [slug]);
   if (!cat) return { ok: false, error: 'bad_category' };
+  // catpath-fix (2026-12-03): الكتابة بالمسار الكامل 'l1/l2/l3' — نفس فورما الماستر.
+  // السلسلة كتجي فسؤال واحد (recursive CTE من الورقة للجذر) — الشجرة 3 مستويات.
+  const chain = await d1All(
+    db,
+    `WITH RECURSIVE up(id, slug, parent_id) AS (
+       SELECT id, slug, parent_id FROM categories WHERE slug = ?
+       UNION ALL
+       SELECT c.id, c.slug, c.parent_id FROM categories c JOIN up u ON c.id = u.parent_id
+     ) SELECT slug FROM up`,
+    [slug],
+  );
+  const slugs = chain.map((r) => String(r.slug)).filter(Boolean);
+  const stored = slugs.length ? slugs.reverse().join('/') : slug;
   const row = await d1First(
     db,
     `UPDATE products SET category = ?, updated_at = datetime('now') WHERE id = ? RETURNING id`,
-    [slug, pid],
+    [stored, pid],
   );
   if (!row) return { ok: false, error: 'not_found' };
-  await d1LogEvent(db, 'ADMIN_SET_CATEGORY', { pid, category: slug });
-  return { ok: true, id: row.id, category: slug };
+  await d1LogEvent(db, 'ADMIN_SET_CATEGORY', { pid, category: stored, slug });
+  return { ok: true, id: row.id, category: stored };
 }
 
 /** آخر 30 منتج / بحث بالعنوان أو ID — bare array */

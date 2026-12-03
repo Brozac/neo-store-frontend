@@ -25,6 +25,31 @@ import {
 
 type Row = Record<string, unknown>;
 
+// ═══ catpath-fix (2026-12-03): مطابقة الفئة بلا LIKE ═══
+// D1 عندها حد صارم 50 بايت على طول الـ LIKE pattern (الخطأ الحرفي حي:
+// "LIKE or GLOB pattern too complex: SQLITE_ERROR") — مسارات الفئات (a/b/c)
+// كيوصلو 55+ حرف → COUNT/Page/Search بالفئة كانو كيرميو 500 → صفحة الفئة
+// كتبان «No products found» و الكاطالوگ كامل ماكيبانش فبلاصتو.
+// الحل: مقارنات سلاسل صافية (= + substr) — بلا حد طول وبلا escaping —
+// وكيلحقو زوج الفورمات المخلوطين فالبيانات:
+//   · full-path rows (53,795 من الماستر): category = 'a/b/c'
+//   · leaf rows (الاستيراد القديم المباشر فD1): category = 'c'
+// للـ URL path p وآخر سگمنت L:
+//   category = p                       (الورقة نفسها — full-path rows)
+//   substr(category,1,len(p)+1) = p+'/'  (كل الأبناء — مقارنة بادئة صافية)
+//   category = L                       (الصفوف القديمة leaf-only)
+// ميزة زيادة: substr ما فيهاش prefix-collision تاع LIKE 'p%' اللي كان كيضرب
+// على 'p-something' — المقارنة على p+'/' بالضبط.
+export function categoryMatchFrag(catParam: string): { frag: string; params: unknown[] } {
+  const p = String(catParam || '').trim();
+  const leaf = p.includes('/') ? (p.split('/').pop() as string) : p;
+  const ps = `${p}/`;
+  return {
+    frag: '(category = ? OR substr(category, 1, ?) = ? OR category = ?)',
+    params: [p, ps.length, ps, leaf],
+  };
+}
+
 async function d1All(db: D1DatabaseLike, sql: string, params: unknown[] = []): Promise<Row[]> {
   const res = (await db.prepare(sql).bind(...params).all<Row>()) as { results?: Row[] };
   return res?.results ?? [];
@@ -287,14 +312,15 @@ export async function d1CatalogPage(q: URLSearchParams): Promise<Row[] | undefin
     const cat = (q.get('category') || '').trim();
     const cols = 'id, title, price, original_price, image_url, category, video_url, swatch_raw';
     if (cat && cat !== 'All') {
-      const params: unknown[] = [`${escapeLikeSafe(cat)}%`];
+      const cm = categoryMatchFrag(cat); // catpath-fix — بلا LIKE (حد 50 بايت فD1)
+      const params: unknown[] = [...cm.params];
       const whereExtra = buildCatalogFilters(q, params);
       const sortSql = sortSqlFor(q);
       params.push(CATALOG_PER, (page - 1) * CATALOG_PER);
       const rows = await d1All(
         db,
         `SELECT ${cols}
-         FROM products WHERE stock_status = 1 AND category LIKE ? ESCAPE '\\'
+         FROM products WHERE stock_status = 1 AND ${cm.frag}
          ${whereExtra.length ? 'AND ' + whereExtra.join(' AND ') : ''}
          ${sortSql ? 'ORDER BY ' + sortSql : 'ORDER BY sort_order ASC, id DESC'}
          LIMIT ? OFFSET ?`,
@@ -334,8 +360,9 @@ export async function d1CatalogCount(q: URLSearchParams): Promise<{ count: numbe
     let sqlText: string;
     let cParams: unknown[];
     if (cat && cat !== 'All') {
-      cParams = [`${escapeLikeSafe(cat)}%`, ...countParams]; // FIX-LIKE
-      sqlText = `SELECT COUNT(*) AS n FROM products WHERE stock_status = 1 AND category LIKE ? ESCAPE '\\'${countWhere.length ? ' AND ' + countWhere.join(' AND ') : ''}`;
+      const cm = categoryMatchFrag(cat); // catpath-fix — بلا LIKE (حد 50 بايت فD1)
+      cParams = [...cm.params, ...countParams];
+      sqlText = `SELECT COUNT(*) AS n FROM products WHERE stock_status = 1 AND ${cm.frag}${countWhere.length ? ' AND ' + countWhere.join(' AND ') : ''}`;
     } else {
       cParams = countParams;
       sqlText = `SELECT COUNT(*) AS n FROM products WHERE stock_status = 1${countWhere.length ? ' AND ' + countWhere.join(' AND ') : ''}`;
@@ -363,9 +390,9 @@ export async function d1CatalogSearch(q: URLSearchParams): Promise<Row[] | undef
       query += ` AND title LIKE ? ESCAPE '\\'`;
     }
     if (category !== 'All') {
-      const esc = escapeLikeSafe(category);
-      params.push(esc, `${esc}/%`);
-      query += ` AND (category = ? OR category LIKE ? ESCAPE '\\')`;
+      const cm = categoryMatchFrag(category); // catpath-fix — بلا LIKE (حد 50 بايت فD1)
+      params.push(...cm.params);
+      query += ` AND ${cm.frag}`;
     }
     query += ` ORDER BY sort_order ASC, id DESC LIMIT 200`;
     const rows = await d1All(db, query, params);

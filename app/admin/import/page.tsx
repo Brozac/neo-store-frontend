@@ -75,8 +75,8 @@ interface ItemResult {
   cjSellPrice?: number;
   error?: string;
   reason?: string;
-  /** Auto placement — where this product lands and by which signal. */
-  target?: { slug: string; name: string; method: 'cj-map' | 'keyword' | 'fallback'; confidence: number };
+  /** Auto placement — where this product lands and by which signal. path = full slug path stored in products.category (catpath-fix). */
+  target?: { slug: string; name: string; method: 'cj-map' | 'keyword' | 'fallback'; confidence: number; path?: string };
 }
 
 interface RunSummary {
@@ -1030,15 +1030,17 @@ function ImportContent() {
                     {r.price !== undefined && <p className="text-temu-orange font-extrabold mt-1">${r.price}</p>}
                     {r.target && (
                       <div className="mt-1 text-[11px] flex flex-wrap items-center gap-1">
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-bold ${
+                        <a
+                          href={`/category/${r.target.path || r.target.slug}`}
+                          className={`rounded-full px-2 py-0.5 font-bold hover:underline ${
                             r.target.method === 'fallback'
                               ? 'bg-gray-100 text-gray-600'
                               : 'bg-emerald-50 text-emerald-700'
                           }`}
+                          title="Open this category on the storefront"
                         >
                           → {r.target.name}
-                        </span>
+                        </a>
                         <span className="text-gray-400">{TARGET_METHOD_LABEL[r.target.method]}</span>
                       </div>
                     )}

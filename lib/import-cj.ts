@@ -536,6 +536,8 @@ export interface AutoTarget {
   name: string;
   method: AutoMethod;
   confidence: number; // 0..1 — display-only (placement decision is method + slug)
+  /** catpath-fix — المسار الكامل المخزون ف products.category ('l1/l2/l3') — كيتزاد من الـ route */
+  path?: string;
 }
 
 export interface AutoIndex {

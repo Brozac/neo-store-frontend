@@ -121,6 +121,37 @@ export async function POST(request: Request) {
     if (!cat) return bad('bad_category');
   }
 
+  // ── catpath-fix (2026-12-03): products.category كيتكتب بالمسار الكامل ═══
+  // نفس فورما الماستر (53,795 صف full-path): 'l1/l2/l3' — ماشي غير leaf.
+  // الفهرس: كل الفئات (681) فسؤال واحد + ميموايزاشن — السير كيمشي فوق السلسلة
+  // لحد الجذر (حرس 6 مستويات ضد الحلقات). المطابقة فالقراءة كتقبل زوج
+  // الفورمات (d1-catalog categoryMatchFrag) — هاد التوحيد = نظافة بيانات.
+  const catRows = await d1All(db, 'SELECT id, slug, parent_id FROM categories');
+  const catIdBySlug = new Map<string, number>();
+  const catSlugById = new Map<number, string>();
+  const catParentById = new Map<number, number>();
+  for (const r of catRows) {
+    const id = Number(r.id);
+    const slug = String(r.slug);
+    catIdBySlug.set(slug, id);
+    catSlugById.set(id, slug);
+    catParentById.set(id, Number(r.parent_id ?? 0) || 0);
+  }
+  const pathBySlug = new Map<string, string>();
+  const pathForSlug = (slug: string): string => {
+    const hit = pathBySlug.get(slug);
+    if (hit !== undefined) return hit;
+    const chain: string[] = [];
+    let cur = catIdBySlug.get(slug);
+    for (let i = 0; i < 6 && cur; i++) { // الشجرة 3 مستويات — الحرس ضد الحلقات
+      chain.push(catSlugById.get(cur) as string);
+      cur = catParentById.get(cur);
+    }
+    const path = chain.reverse().join('/') || slug;
+    pathBySlug.set(slug, path);
+    return path;
+  };
+
   const lines = Array.isArray(body.lines) ? body.lines.slice(0, 400).map((l) => String(l ?? '')) : [];
   const maxReq = Math.min(Math.max(Math.trunc(Number(body.max) || MAX_PER_REQUEST), 1), MAX_PER_REQUEST);
   const { jobs, rejected } = parseLinkLines(lines, maxReq);
@@ -244,10 +275,16 @@ export async function POST(request: Request) {
         else if (target.method === 'keyword') autoMethods.keyword++;
         else autoMethods.fallback++;
       }
+      // catpath-fix: الكتابة بالمسار الكامل — الـ target كيشيل path باش الـ UI
+      // والاختبارات يتأكدو على القيمة المخزونة بالضبط
+      const targetPath = target ? pathForSlug(target.slug) : '';
+      if (target) target = { ...target, path: targetPath || target.slug };
       mapped = mapProduct(fetched.product, {
         vid: job.vid,
         priceOverride: job.priceOverride,
-        category: autoMode ? (target?.slug ?? DEFAULT_CATEGORY) : category,
+        category: autoMode
+          ? (target ? (pathForSlug(target.slug) || target.slug) : DEFAULT_CATEGORY)
+          : (pathForSlug(category) || category),
       });
     } catch (e) {
       failed++;
