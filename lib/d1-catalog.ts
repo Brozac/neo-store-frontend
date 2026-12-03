@@ -117,8 +117,16 @@ function sortSqlFor(q: URLSearchParams): string | null {
 }
 
 // mosaic — hash رقمي deterministic (بدل md5 — D1 ما فيهاش md5) — نفس الهدف: تنويع
-const MOSAIC_ORDER =
-  '(length(category) * 1000003 + unicode(substr(category, 1, 1)) * 131 + id * 2654435761) % 4294967296, id DESC';
+// mosaic-h (2026-12-03): الـ hash ولّى عمود mosaic_h محسوب وقت الكتابة (shapeProductRow
+// — نفس المعادلة حرفياً، backfill موثق فscripts/d1_mosaic_h*.py) + partial index
+// idx_products_mosaic (WHERE stock_status=1). البار المفتوح: ROTATE-V1 كيبدا من صفحة
+// عشوائية من ~2,276 → كاش KV لكل صفحة ماغاديش يضرب أبداً → الحل الصحيح = الترتيب فالـ
+// index نفسو: seek ديال 24 صف بدل sort ديال ~54K فكل نداء (109K صف/نداء كانت القياس).
+//   · البار الخاوي (الهوم/الـ feed): خطوتين — نفس نمط d1Related — Q1 ضيقة بـ
+//     COVERING INDEX (بلا sort) تجيب 24 id، ثم Q2 بالـ PK. Parity مثبت 100%:
+//     scripts/d1_mosaic_parity.py — نفس الصفوف بنفس الترتيب فoffsets 0/288/54288.
+//   · البار بفلاتر/sort صريح: query وحدة كيفما كانت (نادر — الفلاتر client-side).
+const MOSAIC_ORDER = 'mosaic_h ASC, id DESC';
 
 // ═══ القراءات ═══
 
@@ -341,6 +349,28 @@ export async function d1CatalogPage(q: URLSearchParams): Promise<Row[] | undefin
     const mosaicWhere = buildCatalogFilters(q, mosaicParams);
     const mosaicSort = sortSqlFor(q);
     mosaicParams.push(CATALOG_PER, (page - 1) * CATALOG_PER);
+    // mosaic-h — البار الخاوي (الهوم + feed بلا فلاتر): خطوتين فوق idx_products_mosaic
+    if (!mosaicWhere.length && !mosaicSort) {
+      const idRows = await d1All(
+        db,
+        `SELECT id FROM products WHERE stock_status = 1
+         ORDER BY mosaic_h ASC, id DESC
+         LIMIT ? OFFSET ?`,
+        [CATALOG_PER, (page - 1) * CATALOG_PER],
+      );
+      if (idRows.length === 0) return [];
+      const idList = idRows
+        .map((r) => Number(r.id))
+        .filter((n) => Number.isInteger(n) && n > 0 && n <= 2147483647)
+        .join(',');
+      const rows = idList
+        ? await d1All(
+            db,
+            `SELECT ${cols} FROM products WHERE id IN (${idList}) ORDER BY mosaic_h ASC, id DESC`,
+          )
+        : [];
+      return applySwatches(rows);
+    }
     const rows = await d1All(
       db,
       `SELECT ${cols}

@@ -55,6 +55,10 @@ export const D1_PRODUCT_COLUMNS = [
   'seo_title', 'seo_meta_description', 'created_at', 'updated_at',
   // 🆕 phase-2 (2026-11-28) — facets + swatch محسوبة وقت الكتابة (فلترة سريعة بلا jsonb)
   'facet_colors', 'facet_sizes', 'swatch_raw',
+  // 🆕 mosaic-h (2026-12-03) — hash ديال MOSAIC_ORDER محسوب وقت الكتابة — partial index
+  //   idx_products_mosaic (WHERE stock_status=1) كيحول mosaic من sort ديال ~54K
+  //   لـ seek ديال 24 صف. نفس المعادلة حرفياً (backfill: scripts/d1_mosaic_h*.py).
+  'mosaic_h',
 ] as const;
 
 const JSON_ARRAY_COLS = new Set([
@@ -115,6 +119,18 @@ export function shapeProductRow(raw: Record<string, unknown>): Record<string, un
   out.facet_colors = facets.facetColors;
   out.facet_sizes = facets.facetSizes;
   out.swatch_raw = facets.swatchRaw;
+  // mosaic-h (2026-12-03) — نفس معادلة MOSAIC_ORDER حرفياً:
+  //   (length(category)*1000003 + unicode(substr(category,1,1))*131 + id*2654435761) % 2^32
+  //   category خاوية/NULL → null (نفس دلالات SQLite: unicode('') = NULL). BigInt حيت
+  //   id*2654435761 كيوصل ~5.7e18 > Number.MAX_SAFE_INTEGER — الدقة كتكسر.
+  const catH = typeof out.category === 'string' ? out.category : '';
+  out.mosaic_h = catH
+    ? Number(
+        (BigInt(id) * 2654435761n
+          + BigInt(catH.length) * 1000003n
+          + BigInt(catH.charCodeAt(0)) * 131n) % 4294967296n,
+      )
+    : null;
   return out;
 }
 

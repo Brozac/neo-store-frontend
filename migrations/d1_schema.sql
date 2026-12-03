@@ -47,7 +47,10 @@ CREATE TABLE IF NOT EXISTS products (
   -- 🆕 phase-2 (2026-11-28) — facets + swatch محسوبة وقت الكتابة/الـ backfill:
   facet_colors          TEXT,   -- '|Khaki|Black|' — فلترة الألوان بلا json_each
   facet_sizes           TEXT,   -- '|S|M|L|' — فلترة المقاسات
-  swatch_raw            TEXT    -- JSON [{c,i,v}] — أول صورة لكل لون
+  swatch_raw            TEXT,   -- JSON [{c,i,v}] — أول صورة لكل لون
+  -- 🆕 mosaic-h (2026-12-03) — hash ديال MOSAIC_ORDER محسوب وقت الكتابة — البار الخاوي
+  --   كيمشي بـ idx_products_mosaic (seek 24 صف) بدل sort ديال ~54K فكل نداء
+  mosaic_h              INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_products_category  ON products(category);
@@ -56,6 +59,8 @@ CREATE INDEX IF NOT EXISTS idx_products_sort      ON products(sort_order, id DES
 CREATE INDEX IF NOT EXISTS idx_products_sales     ON products(sales_count DESC);
 CREATE INDEX IF NOT EXISTS idx_products_sourced   ON products(is_sourced);
 CREATE INDEX IF NOT EXISTS idx_products_updated   ON products(updated_at);
+-- mosaic-h (2026-12-03) — partial: غير stock_status=1 (54,618 من 54,750) — الترتيب فالـ index نفسو
+CREATE INDEX IF NOT EXISTS idx_products_mosaic    ON products(mosaic_h ASC, id DESC) WHERE stock_status = 1;
 
 -- ─── orders — هيكل phase-3 (الشيكاوت على D1 جاية) ───
 -- خاوية حالياً: الطلبات الحية (107) كيتنسخو احتياطياً من PostgreSQL المحلي
