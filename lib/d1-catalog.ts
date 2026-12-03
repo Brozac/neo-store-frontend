@@ -35,18 +35,23 @@ type Row = Record<string, unknown>;
 //   · full-path rows (53,795 من الماستر): category = 'a/b/c'
 //   · leaf rows (الاستيراد القديم المباشر فD1): category = 'c'
 // للـ URL path p وآخر سگمنت L:
-//   category = p                       (الورقة نفسها — full-path rows)
-//   substr(category,1,len(p)+1) = p+'/'  (كل الأبناء — مقارنة بادئة صافية)
-//   category = L                       (الصفوف القديمة leaf-only)
-// ميزة زيادة: substr ما فيهاش prefix-collision تاع LIKE 'p%' اللي كان كيضرب
-// على 'p-something' — المقارنة على p+'/' بالضبط.
+//   category = p                        (الورقة نفسها — full-path rows)
+//   category >= p+'/' AND category < p+'0' (كل الأبناء — range بادئة صافية)
+//   category = L                        (الصفوف القديمة leaf-only)
+// idx-range-fix (2026-12-03): substr(category,1,?) = ? كان كيقتل الـ OR-optimization
+// تاع SQLite (الـ EXPLAIN كان كيوقف على idx_products_stock + TEMP B-TREE فوق الجدول
+// كامل ~54K صف/نداء). الـ range: '/' (0x2F) و '0' (0x30) متجاورين فالـ ASCII —
+// "category >= p/' AND < p+'0'" = startsWith(p+'/') بالضبط، بلا ما بينهم حرف.
+// EXPLAIN بعد ANALYZE: MULTI-INDEX OR فوق idx_products_browse (covering) ✓
+// وحدة إضافية: substr ما كانش فيهاش prefix-collision تاع LIKE 'p%' — الـ range
+// نفس الضمانة ('p-x' كيطلع برا الـ range حيت '-' < '/').
 export function categoryMatchFrag(catParam: string): { frag: string; params: unknown[] } {
   const p = String(catParam || '').trim();
   const leaf = p.includes('/') ? (p.split('/').pop() as string) : p;
   const ps = `${p}/`;
   return {
-    frag: '(category = ? OR substr(category, 1, ?) = ? OR category = ?)',
-    params: [p, ps.length, ps, leaf],
+    frag: '(category = ? OR category = ? OR (category >= ? AND category < ?))',
+    params: [p, leaf, ps, `${p}0`],
   };
 }
 
@@ -139,36 +144,40 @@ export async function d1Related(pid: number): Promise<Row[] | undefined> {
   if (!db) return undefined;
   try {
     const FIELDS = 'id, title, price, image_url, category';
-    // stage1 — CTE واحدة (نفس بنيوية الباك — category كتندمج)
-    let rows = await d1All(
-      db,
-      `WITH b AS (SELECT category FROM products WHERE id = ?)
-       SELECT p.id, p.title, p.price, p.image_url, p.category, b.category AS __cat
-       FROM products p CROSS JOIN b
-       WHERE p.id != ? AND p.category = b.category AND p.stock_status = 1
-       ORDER BY p.id DESC LIMIT 8`,
-      [pid, pid],
-    );
-    let category: unknown;
-    if (rows.length > 0) {
-      category = rows[0].__cat;
-      rows = rows.map(({ __cat: _c, ...r }) => r);
-    } else {
-      const prod = await d1All(db, 'SELECT category FROM products WHERE id = ? LIMIT 1', [pid]);
-      if (prod.length === 0) return [];
-      category = prod[0].category;
+    // stage1 — خطوتين (rel-idx-fix 2026-12-03): category بالـ PK (صف واحد) ثم
+    // seek مباشر على idx_products_rel (category, id DESC WHERE stock_status=1).
+    // CROSS JOIN القديم كان كيبلوك الـ planner: p خارجي → scan فوق idx_products_stock
+    // (42,478 صف/نداء — 134M صف/24h = 82.7% ديال القراءات). دابا كيوقّف بعد 8.
+    // نفس النتيجة حرفياً — CROSS JOIN مقلوب كيعطي نفس خطة الـ seek (تجربة EXPLAIN ✓).
+    const base = await d1All(db, 'SELECT category FROM products WHERE id = ? LIMIT 1', [pid]);
+    if (base.length === 0) return [];
+    let rows: Row[] = [];
+    let category: unknown = base[0].category;
+    if (category !== null && category !== undefined && String(category) !== '') {
+      rows = await d1All(
+        db,
+        `SELECT ${FIELDS} FROM products
+         WHERE category = ? AND stock_status = 1 AND id != ?
+         ORDER BY id DESC LIMIT 8`,
+        [category, pid],
+      );
     }
     const baseCategory = category ? String(category).split('-')[0] : '';
     if (rows.length < 8 && baseCategory) {
       const existingIds = rows.map((r) => Number(r.id));
       existingIds.push(pid);
       const idList = existingIds.map((n) => Number.isInteger(n) && n > 0 ? Math.trunc(n) : 0).filter((n) => n > 0).join(',') || '0';
+      // range بدل LIKE 'base%' (rel-idx-fix) — LIKE بباراميتر عمرو ما كتستعمل
+      // index فSQLite. الحد العلوي = آخر حرف ديال baseCategory +1 — أي سلسلة
+      // كتبدا بـ bc كتقع ف [bc, bcNext) بالضبط (slug ASCII — نفس نتائج LIKE حرفياً).
+      const bc = baseCategory;
+      const bcNext = bc.slice(0, -1) + String.fromCharCode(bc.charCodeAt(bc.length - 1) + 1);
       const more = await d1All(
         db,
         `SELECT ${FIELDS} FROM products
-         WHERE id NOT IN (${idList}) AND category LIKE ? ESCAPE '\\' AND stock_status = 1
+         WHERE id NOT IN (${idList}) AND category >= ? AND category < ? AND stock_status = 1
          ORDER BY id DESC LIMIT ?`,
-        [`${escapeLikeSafe(baseCategory)}%`, 8 - rows.length],
+        [bc, bcNext, 8 - rows.length],
       );
       rows = [...rows, ...more];
     }
