@@ -65,7 +65,7 @@ function httpsify(u: unknown): string {
 // ⚡ pre-generate أول 100 منتج وقت الـ build — الباقي on-demand
 // ℹ️ الترتيب من السيرفر (غير موثق كـ "أحدث") — تحسين مستقبلي: ?minimal=1 (chunk خفيف ids فقط)
 export async function generateStaticParams() {
-  // 🆕 F106 — DB أولاً (غير السقف 50 ديال الباك)، fallback للـ API كما هو
+  // 🆕 F106 — DB أولاً (نفس السقف 50 ديال الباك)، fallback للـ API كما هو
   const fromDb = await dbProductsLimit(100);
   if (fromDb) {
     return fromDb
