@@ -102,7 +102,13 @@ export default async function RootLayout({
     <html lang="en" className={`scroll-smooth ${marcellus.variable}`}>
       <body className="bg-temu-offwhite font-sans antialiased text-gray-900" suppressHydrationWarning>
 
-        {/* ✨ JSON-LD Structured Data (FIX-ESCAPE مطبق) */}
+        {/* 📋 JSON-LD خريطة (P0-SEO 2026-12-05) — الكود ماشي هنا:
+            · الهوم (OnlineStore + WebSite + SearchAction) → components/site-jsonld.tsx
+              (mount مرة وحدة فـ (home)/page.tsx — القصة فالهيدر ديالو)
+            · صفحة المنتوج (Product + BreadcrumbList) → products/[id]/page.tsx
+            · الفئات (CollectionPage + BreadcrumbList) → category/[...slug]/page.tsx
+            · FAQPage → category/[...slug]/CategorySeoFooter.tsx
+            كل واحد كيهرب </script> بـ \u003c (FIX-ESCAPE) */}
 
         <Providers initialCfg={visibility}>
           {children}
@@ -137,7 +143,7 @@ export default async function RootLayout({
           <Script id="tiktok-pixel" strategy="lazyOnload">
             {`
               !function (w, d, t) {
-                w.TiktokAnalyticsObject=t;var ttq=w[t]=w[t]||[];ttq.methods=["page","track","identify","instances","debug","on","off","once","ready","alias","group","enableCookie","disableCookie"],ttq.setAndDefer=function(t,e){t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}};for(var i=0;i<ttq.methods.length;i++)ttq.setAndDefer(ttq,ttq.methods[i]);ttq.instance=function(t){for(var e=ttq._i[t]||[],n=0;n<ttq.methods.length;n++)ttq.setAndDefer(e,ttq.methods[n]);return e},ttq.load=function(e,n){var i="https://analytics.tiktok.com/i18n/pixel/events.js";ttq._i=ttq._i||{},ttq._i[e]=[],ttq._i[e]._u=i,ttq._t=ttq._t||{},ttq._t[e]=+new Date,ttq._o=ttq._o||{},ttq._t[e]=n||{};var o=document.createElement("script");o.type="text/javascript",o.async=!0,o.src=i+"?sdkid="+e+"&lib="+t;var a=document.getElementsByTagName("script")[0];a.parentNode.insertBefore(o,a)};
+                w.TiktokAnalyticsObject=t;var ttq=w[t]=w[t]||[];ttq.methods=["page","track","identify","instances","debug","on","off","once","ready","alias","group","enableCookie","disableCookie"],ttq.setAndDefer=function(t,e){t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}};for(var i=0;i<ttq.methods.length;i++)ttq.setAndDefer(ttq,i);ttq.instance=function(t){for(var e=ttq._i[t]||[],n=0;n<ttq.methods.length;n++)ttq.setAndDefer(e,ttq.methods[n]);return e},ttq.load=function(e,n){var i="https://analytics.tiktok.com/i18n/pixel/events.js";ttq._i=ttq._i||{},ttq.methods=[],ttq.setAndDefer=function(t,e){t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}};for(var i=0;i<ttq.methods.length;i++)ttq.setAndDefer(ttq,ttq.methods[i]);ttq.instance=function(t){for(var e=ttq._i[t]||[],n=0;n<ttq.methods.length;n++)ttq.setAndDefer(e,ttq.methods[n]);return e},ttq.load=function(e,n){var i="https://analytics.tiktok.com/i18n/pixel/events.js";ttq._i=ttq._i||{},ttq._u=i,ttq._t=ttq._o=+new Date,ttq._o=ttq._o||{};var o=document.createElement("script");o.type="text/javascript",o.async=!0,o.src=i+"?sdkid="+e+"&lib="+t;var a=document.getElementsByTagName("script")[0];a.parentNode.insertBefore(o,a)};
                 ttq.load('${String(process.env.NEXT_PUBLIC_TIKTOK_PIXEL_ID).replace(/[^\w-]/g, '')}');
                 ttq.page();
               }(window, document, 'ttq');
