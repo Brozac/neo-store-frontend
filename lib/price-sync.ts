@@ -52,30 +52,37 @@ function computeStock(variants: CjVariantInv[] | undefined, fallback: boolean): 
   return anyInv ? false : fallback;
 }
 
-/** purge zone cache بالـ URLs الدقيقة — نفس عقد /api/edge-cache-purge (origin-locked) */
+/** purge zone cache بالـ URLs الدقيقة — نفس عقد /api/edge-cache-purge (origin-locked)
+ * cpu-diet (2026-12-05): زدنا /products/{id} (صفحة ISR ديال المنتج) فالـ عقد —
+ * حيت TTL ديال الصفحة ولّى 604800 وبلا purge ديالها التغيير كيتأخر حتى 7 أيام.
+ * + chunking 30 URL/طلب (حد CF purge_cache): قبل كيتوقفو عند 15 منتج (30/2)
+ * وبقية الـ IDs كيضيعو صامتة — دابا كل الـ IDs كيتفريغو فدفعات. */
 export async function purgeZoneFiles(productIds: number[]): Promise<boolean> {
   const token = (process.env.EDGE_PURGE_API_TOKEN || '').trim();
   if (!token || productIds.length === 0) return false;
   const files: string[] = [];
   for (const origin of ['https://laclarc.com', 'https://www.laclarc.com']) {
     for (const id of productIds) {
-      files.push(`${origin}/api/products/${id}`, `${origin}/api/products/${id}/related`);
-      if (files.length >= 30) break;
+      files.push(`${origin}/products/${id}`, `${origin}/api/products/${id}`, `${origin}/api/products/${id}/related`);
     }
-    if (files.length >= 30) break;
   }
-  try {
-    const res = await fetch('https://api.cloudflare.com/client/v4/zones/234ef6b0c01d0cb85553852a4d0b79a3/purge_cache', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ files }),
-      signal: AbortSignal.timeout(10000),
-    });
-    const j = (await res.json().catch(() => null)) as { success?: boolean } | null;
-    return j?.success === true;
-  } catch {
-    return false;
+  let ok = false;
+  for (let i = 0; i < files.length; i += 30) {
+    const chunk = files.slice(i, i + 30);
+    try {
+      const res = await fetch('https://api.cloudflare.com/client/v4/zones/234ef6b0c01d0cb85553852a4d0b79a3/purge_cache', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ files: chunk }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const j = (await res.json().catch(() => null)) as { success?: boolean } | null;
+      ok = j?.success === true || ok;
+    } catch {
+      // fail-open — نفس عقد اليوم: فشل الـ purge ما كيوقّفش السينك
+    }
   }
+  return ok;
 }
 
 /** bump نسخة edge-cache من env مباشر (بلا getCloudflareContext — سياق كرون) */

@@ -15,7 +15,17 @@ const API_URL = process.env.NEXT_PUBLIC_API_URL || 'https://api.laclarc.com';
 //       كيحدّث المنتوج فوراً بعد أي تغيير فالباك = ~96% من الكتابات طاحو (24/يوم → 1/يوم)
 // أول 100 منتج: pre-rendered وقت الـ build — الباقي: ISR on-demand
 // المراجعات: client-side حية (ProductDetailsClient useEffect)
-export const revalidate = 86400;
+//
+// ═══ cpu-diet (2026-12-05) — revalidate: 86400 → 604800 (7 أيام) ═══
+// الدليل (Workers Observability 100% · نافذة 24h): Googlebot = 81% ديال CPU
+// (ASN 15169: 357 invocation · 114,648ms من 141,586ms) — الذيل الطويل ديال
+// 54K منتج كيتعاود يتبنى كل نهار عبر SWR → render كامل 300-1100ms لكل URL
+// متكاشا-ميس. بـ 7 أيام: الحافة كتخدم بلا Worker 6 أيام من 7، وre-render
+// مرة فالأسبوع لكل URL. التعاش محفوظ بالأحداث كاملين: price-sync (كل 6h) ·
+// CJ webhooks (فوري) · edge-cache-purge الأدمن — حيت purgeZoneFiles دابا
+// كتغطي /products/{id} فالـ zone purge (قبل كانت غير /api/products/{id})
+// + chunking 30 URL/طلب (حد CF) باش الـ purges ديال الدفعات الكبار ماتضيعوش.
+export const revalidate = 604800;
 
 // ═══ v2.1 (Task 15) — الفروق على v2.0 ═══
 // FIX-SITEURL  — https://laclarc.com كانت مكتوبة بيدك ×7 (canonical · og:url · fallback · JSON-LD)
@@ -55,7 +65,7 @@ function httpsify(u: unknown): string {
 // ⚡ pre-generate أول 100 منتج وقت الـ build — الباقي on-demand
 // ℹ️ الترتيب من السيرفر (غير موثق كـ "أحدث") — تحسين مستقبلي: ?minimal=1 (chunk خفيف ids فقط)
 export async function generateStaticParams() {
-  // 🆕 F106 — DB أولاً (نفس السقف 50 ديال الباك)، fallback للـ API كما هو
+  // 🆕 F106 — DB أولاً (غير السقف 50 ديال الباك)، fallback للـ API كما هو
   const fromDb = await dbProductsLimit(100);
   if (fromDb) {
     return fromDb

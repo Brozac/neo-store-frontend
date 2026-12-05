@@ -97,6 +97,16 @@ const nextConfig: NextConfig = {
           // (webp/avif) زيد 'Vary: Accept' — وإلا CDN يقدر يخدم webp لمتصفح ما يفهموش.
         ],
       },
+      {
+        // cpu-diet (2026-12-05): robots.txt كان كيتولد ديناميكياً فكل نداء
+        // (app/robots.ts + must-revalidate) — ~17 نداء/نهار × ~52ms CPU بلا داعي.
+        // s-maxage على الحافة → الـ Worker كيجري ≤ مرة/نهار (المحتوى ثابت،
+        // والقسم المسيّر من Cloudflare (Managed content) كايزيد فوق الرد كما هو).
+        source: '/robots.txt',
+        headers: [
+          { key: 'Cache-Control', value: 'public, s-maxage=86400, stale-while-revalidate=604800' },
+        ],
+      },
     ];
   },
 
