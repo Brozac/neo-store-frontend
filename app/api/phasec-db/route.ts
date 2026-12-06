@@ -27,6 +27,9 @@ export const dynamic = 'force-dynamic';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** مفاتيح phasec_kv — نفس مجموعة الحروف المستعملة من Rust worker (2026-12-07) */
+const KV_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_/.:@-]{0,127}$/;
+
 interface BridgeBody {
   action?: string;
   params?: Record<string, unknown>;
@@ -361,8 +364,9 @@ export async function POST(req: Request) {
         }
 
         if (mutAction === 'tracking' || mutAction === 'logistic') {
-          // رقم التتبع: فقط إذا خاوي (idempotent — إعادة التشغيل = صفر فروق)
-          if (track && !row.tracking_number) {
+          // رقم التتبع: خاوي (fill-empty — idempotent) أو force (track_replace —
+          // الموثّق ضد تاريخ CJ من الـ Rust قبل ما يجي هنا — نفس عقد السلاسل)
+          if (track && (!row.tracking_number || params.force === true)) {
             await d1Run(
               db,
               "UPDATE orders SET tracking_number = ?, updated_at = datetime('now') WHERE id = ?",
@@ -371,7 +375,7 @@ export async function POST(req: Request) {
             await d1Run(
               db,
               'INSERT INTO shipment_events (order_id, event_type, status_raw, location, description, event_time) VALUES (?, ?, ?, ?, ?, datetime(\'now\'))',
-              [orderId, 'TRACKING', track, null, `Tracking assigned: ${track}`],
+              [orderId, 'TRACKING', track, null, row.tracking_number ? `Tracking replaced: ${row.tracking_number} → ${track}` : `Tracking assigned: ${track}`],
             );
             return NextResponse.json({ ok: true, r: { ok: true, changed: true, code: 'tracking_set' } });
           }
@@ -462,10 +466,19 @@ export async function POST(req: Request) {
         const row = await d1First(
           db,
           `SELECT total AS total_amount, customer_email, customer_phone, customer_name, customer_city,
-                  utm_source, utm_campaign, click_id, stripe_session_id, payment_method
+                  utm_source, utm_campaign, click_id, stripe_session_id, payment_method, items
              FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
+        if (row) {
+          // items JSON → array (CAPI content_ids كيجيو من items[0] — vid ثم id)
+          try {
+            const parsed = typeof row.items === 'string' && row.items ? JSON.parse(row.items) : row.items;
+            row.items = Array.isArray(parsed) ? parsed : [];
+          } catch {
+            row.items = [];
+          }
+        }
         return NextResponse.json({ ok: true, r: row ?? null });
       }
 
@@ -584,9 +597,10 @@ export async function POST(req: Request) {
       }
       case 'reconcile_pick': {
         // طلبات CJ بلا tracking — الحزام الأمان تاع الكرون (حتى هنا عبر D1)
+        // + status (الـ Rust كيحتاجو باش ما يعاودش advance لحالة عميقة)
         const rows = await d1All(
           db,
-          `SELECT id, cj_order_number FROM orders
+          `SELECT id, status, cj_order_number FROM orders
             WHERE cj_order_number IS NOT NULL AND cj_order_number != ''
               AND tracking_number IS NULL
               AND status IN ('processing','shipped','paid')
@@ -711,6 +725,65 @@ export async function POST(req: Request) {
           }),
         });
         return NextResponse.json({ ok: true, sent: true });
+      }
+
+      // ─── Phase-G (2026-12-07): سجل عام phasec_kv — العقد الحي ديال bridge.rs ───
+      // سجل marker/ledger بقيم JSON صريحة (purch_/r/ probes/wallet/catalog/…).
+      // نفس الحرس: key regex + حد القيمة — صفر SQL حر (كلش parameters).
+      case 'kv_get': {
+        const key = String(params.key ?? '');
+        if (!KV_KEY_RE.test(key)) return bad(400, 'bad key');
+        const row = await d1First(db, 'SELECT value FROM phasec_kv WHERE key = ? LIMIT 1', [key]);
+        if (!row) return NextResponse.json({ ok: true, value: null });
+        let value: unknown = null;
+        try {
+          value = typeof row.value === 'string' && row.value ? JSON.parse(row.value) : (row.value ?? null);
+        } catch {
+          value = row.value;
+        }
+        return NextResponse.json({ ok: true, value });
+      }
+      case 'kv_put': {
+        const key = String(params.key ?? '');
+        if (!KV_KEY_RE.test(key)) return bad(400, 'bad key');
+        const raw = JSON.stringify(params.value ?? null);
+        if (!raw || raw.length > 32768) return bad(400, 'value too large');
+        await d1Run(
+          db,
+          `INSERT INTO phasec_kv (key, value, updated_at) VALUES (?, ?, datetime('now'))
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`,
+          [key, raw],
+        );
+        return NextResponse.json({ ok: true });
+      }
+      case 'kv_delete': {
+        const key = String(params.key ?? '');
+        if (!KV_KEY_RE.test(key)) return bad(400, 'bad key');
+        await d1Run(db, 'DELETE FROM phasec_kv WHERE key = ?', [key]);
+        return NextResponse.json({ ok: true });
+      }
+      case 'kv_list': {
+        const prefix = String(params.key ?? '');
+        if (!/^[A-Za-z0-9_/.:@-]{0,120}$/.test(prefix)) return bad(400, 'bad prefix');
+        const limRaw = Number(params.limit);
+        const lim = Number.isFinite(limRaw) ? Math.min(Math.max(Math.trunc(limRaw), 1), 200) : 50;
+        const esc = prefix.replace(/[\\%_]/g, (c) => '\\' + c);
+        const rows = await d1All(
+          db,
+          `SELECT key, value FROM phasec_kv WHERE key LIKE ? ESCAPE '\\' ORDER BY key LIMIT ?`,
+          [esc + '%', lim],
+        );
+        const out: Array<{ key: string; value: unknown }> = [];
+        for (const r of rows) {
+          let v: unknown = null;
+          try {
+            v = typeof r.value === 'string' && r.value ? JSON.parse(r.value) : (r.value ?? null);
+          } catch {
+            v = r.value;
+          }
+          out.push({ key: String(r.key), value: v });
+        }
+        return NextResponse.json({ ok: true, rows: out });
       }
 
       default:
