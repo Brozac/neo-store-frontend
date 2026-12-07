@@ -16,7 +16,10 @@ const handler = NextAuth({
         // 🔐 F#74 C2 — كنصيفطتو account.id_token (Google ID token) باش الباكند يتحقق من الهوية
         //   (RS256 ضد JWKS) قبل ما يصدر laclarcToken — الإيميل الخام كان ATO مفتوح.
         //   v5 beta: account.id_token متاح server-side هنا (NextAuth يتحقق منو ضد Google أصلاً).
-        const res = await fetch('/api/auth/social', {
+        // 🩹 audit 2026-12-08 (CRITICAL #3): fetch نسبي server-side = TypeError دائماً
+        //   → Google OAuth كان ميت. الرابط المطلق (SITE_URL) هو الفاعل — ومازال fail-closed.
+        const SOCIAL_BASE = process.env.NEXT_PUBLIC_SITE_URL || 'https://laclarc.com';
+        const res = await fetch(`${SOCIAL_BASE}/api/auth/social`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ idToken: account?.id_token, email: user.email, name: user.name, provider: 'google' }),

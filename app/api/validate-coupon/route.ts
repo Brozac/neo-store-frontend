@@ -33,7 +33,8 @@ export async function POST(request: Request) {
     const db = await getD1();
     if (!db) return NextResponse.json({ error: 'Server error' }, { status: 500 });
 
-    const { applied, discount, total } = await d1ApplyCouponToTotal(db, code, cartTotal);
+    const { applied, discount, total } = // 🩹 audit 2026-12-08 (coupon burn): تحقق برك — بلا حرق used_count (checkout هو اللي كيحرق)
+    await d1ApplyCouponToTotal(db, code, cartTotal, false);
     if (!applied) {
       return NextResponse.json({ error: 'Invalid or expired coupon code.' }, { status: 404 });
     }

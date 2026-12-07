@@ -78,7 +78,21 @@ export async function POST(request: Request) {
     const resBody = (body as { response?: { transports?: unknown } }).response;
     const transports = Array.isArray(resBody?.transports) ? (resBody.transports as string[]) : [];
 
-    // ON CONFLICT — إعادة تسجيل نفس الcredential كتعوض السجل (نمط SimpleWebAuthn الرسمي)
+    // 🔐 audit 2026-12-08 (passkey hijack): فحص الملكية قبل upsert — credentialID
+    //   مسجل لحساب آخر = رفض 409. بلا هاد الحاجز ON CONFLICT فwaCredUpsert كان
+    //   كيبدل user_id/public_key → استحواذ على السجل ديال المستخدم الضحية.
+    const existing = await db
+      .prepare('SELECT user_id FROM webauthn_credentials WHERE id = ? LIMIT 1')
+      .bind(pbB64u(info.credentialID))
+      .first<{ user_id: number }>();
+    if (existing && Number(existing.user_id) !== Number(userId)) {
+      return NextResponse.json(
+        { error: 'This passkey is already registered to another account.' },
+        { status: 409 },
+      );
+    }
+
+    // ON CONFLICT — إعادة تسجيل نفس الcredential لنفس الحساب كتعوض السجل (نمط رسمي)
     const upsert = await waCredUpsert(db, {
       id: pbB64u(info.credentialID),           // v9: Uint8Array → base64url — مفتاح البحث الوحيد
       user_id: userId,

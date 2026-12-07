@@ -55,7 +55,7 @@ export default function OrdersHubPage() {
     ]);
     const dList = disputesRes?.data?.list ?? (Array.isArray(disputesRes?.data) ? disputesRes.data : null);
     setQueues({
-      baridi: Array.isArray(baridiRes) ? baridiRes.filter((o: any) => o.status === 'pending').length : null,
+      baridi: Array.isArray(baridiRes) ? baridiRes.filter((o: any) => o.status === 'manual').length : null,
       failed: Array.isArray(failedRes) ? failedRes.length : null,
       disputes: Array.isArray(dList)
         ? dList.filter((d: any) => {

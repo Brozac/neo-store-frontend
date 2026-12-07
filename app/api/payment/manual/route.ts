@@ -16,7 +16,7 @@
 //   الرد: { success: true, orderNumber } — نفس العقد القديم
 import { NextResponse } from 'next/server';
 import { getD1 } from '@/lib/d1';
-import { d1PrepareSecureItems, d1ApplyCouponToTotal } from '@/lib/d1-checkout';
+import { d1PrepareSecureItems, d1ApplyCouponToTotal, d1ReleaseCoupon } from '@/lib/d1-checkout';
 import { d1Run } from '@/lib/admin-d1';
 import { pbRequireUser, pbSecret, pbOriginOk } from '@/lib/pb/pb-user';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
@@ -43,6 +43,8 @@ export async function POST(request: Request) {
   if (!pbRateLimit(`manual:${pbClientIp(request)}`, 10, 15 * 60 * 1000)) {
     return NextResponse.json({ error: 'Too many submission attempts. Please try again shortly.' }, { status: 429 });
   }
+  // 🩹 audit 2026-12-08 (coupon burn): معرف قبل try باش الـ catch يقدر يفرّج
+  let couponForRelease: string | undefined;
   try {
     const db = await getD1();
     if (!db) {
@@ -119,10 +121,12 @@ export async function POST(request: Request) {
       const u = JSON.parse(s(form.get('utm'), 2000) || '{}') as Record<string, unknown>;
       const str = (v: unknown, max: number) => (typeof v === 'string' && v ? v.slice(0, max) : null);
       utm = {
-        source: str(u.source, 120),
-        medium: str(u.medium, 120),
-        campaign: str(u.campaign, 120),
-        clickId: str(u.clickId, 250),
+        // 🩹 audit 2026-12-08 (UTM keys): getStoredUtm كيرجع utm_source/utm_medium/
+        //   utm_campaign/click_id — المفاتيح القديمة source/medium/campaign بقاو fallback
+        source: str(u.utm_source, 120) ?? str(u.source, 120),
+        medium: str(u.utm_medium, 120) ?? str(u.medium, 120),
+        campaign: str(u.utm_campaign, 150) ?? str(u.campaign, 150),
+        clickId: str(u.click_id, 250) ?? str(u.clickId, 250),
       };
     } catch {
       // utm اختياري — فشل الـ parse ما كتكسرش الطلب
@@ -130,7 +134,9 @@ export async function POST(request: Request) {
 
     // ─── الحقيقة من السيرفر (منع العبث بالأسعار) ───
     const { secureItems, serverTotal } = await d1PrepareSecureItems(db, items);
-    const { total: chargeTotalUsd } = await d1ApplyCouponToTotal(db, couponCode, serverTotal);
+    const { total: chargeTotalUsd, applied: couponApplied } = await d1ApplyCouponToTotal(db, couponCode, serverTotal);
+    // 🩹 audit 2026-12-08 (coupon burn): release إلا فشل إنشاء الطلب من بعد الحرق
+    if (couponApplied) couponForRelease = couponCode;
     if (!Number.isFinite(chargeTotalUsd) || chargeTotalUsd <= 0) {
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
@@ -144,6 +150,7 @@ export async function POST(request: Request) {
     const bucket = env.MEDIA_BUCKET as R2BucketLike | undefined;
     if (!bucket || typeof bucket.put !== 'function') {
       console.warn('[pb-manual] MEDIA_BUCKET missing');
+      if (couponForRelease) await d1ReleaseCoupon(db, couponForRelease);
       return NextResponse.json({ error: 'Receipt storage unavailable. Please try again.' }, { status: 503 });
     }
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -201,6 +208,7 @@ export async function POST(request: Request) {
     const orderId = insRes?.results?.[0]?.id;
     if (!orderId) {
       console.warn('[pb-manual] order create failed');
+      if (couponForRelease) await d1ReleaseCoupon(db, couponForRelease);
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
     const orderNumber = `LC-${new Date().getFullYear()}-${String(orderId).padStart(5, '0')}`;
@@ -209,6 +217,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true, orderNumber });
   } catch (e) {
     console.warn('[pb-manual] failed:', e instanceof Error ? e.message : e);
+    if (couponForRelease) {
+      const dbCatch = await getD1();
+      if (dbCatch) await d1ReleaseCoupon(dbCatch, couponForRelease);
+    }
     return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
   }
 }

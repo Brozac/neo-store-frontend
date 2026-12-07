@@ -102,15 +102,7 @@ export default function MultiStepRegister() {
 
       const data = await res.json();
       if (res.ok) {
-        // حفظ تفضيلات الملف الشخصي محلياً لحين تفعيل الحساب
-        try {
-          localStorage.setItem('temp_user_profile', JSON.stringify({
-            gender: formData.gender,
-            profession: formData.profession,
-            photo: image
-          }));
-        } catch (e) {}
-
+        // (temp_user_profile محذوف — audit 2026-12-08: مكتوب بلا قارئ، والphoto فيه ~2MB كتسكن localStorage)
         setIsComplete(true);
       } else {
         setError(data.message || 'Registration failed. Please try again.');

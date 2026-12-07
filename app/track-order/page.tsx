@@ -162,8 +162,8 @@ function TrackOrderContent() {
   useEffect(() => {
     if (!email) {
       try {
-        const saved = localStorage.getItem('laclarc_user_email') ||
-                      sessionStorage.getItem('laclarc_last_track_email');
+        // (laclarc_user_email محذوف — audit 2026-12-08: مقروء بلا كاتب)
+        const saved = sessionStorage.getItem('laclarc_last_track_email');
         if (saved) setEmail(saved);
       } catch {}
     }

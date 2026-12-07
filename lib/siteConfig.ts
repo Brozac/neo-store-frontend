@@ -241,19 +241,33 @@ export function configFromBackendLists(
   sections: unknown,
   showReels: unknown
 ): SiteVisibilityConfig {
-  const routeList = Array.isArray(routes)
-    ? [...new Set(routes.map(normRoute).filter(Boolean))].slice(0, 100)
-    : [];
-  const sectionList = Array.isArray(sections)
-    ? [...new Set(sections.filter((s): s is string => typeof s === 'string'))]
-    : [];
+  // 🩹 audit 2026-12-08 (visibility wipe): /admin/settings كيرجع القوائم كـ JSON strings
+  //   خام ('["/category/x"]') من store_settings — Array.isArray كان كيرجع false دائماً
+  //   → الصفحة كتعرض «كلش مرئي» → أي Save كيمسح الكونفيگ الحقيقي. هاد التطبيع كيقبل
+  //   جوج أشكال (array ولا JSON string) — نفس عقد dbSettings فالـ public path.
+  const asList = (v: unknown): unknown[] => {
+    if (Array.isArray(v)) return v;
+    if (typeof v === 'string' && v.trim()) {
+      try {
+        const parsed = JSON.parse(v) as unknown;
+        return Array.isArray(parsed) ? parsed : [];
+      } catch { return []; }
+    }
+    return [];
+  };
+  const routeList = (() => {
+    const raw = asList(routes);
+    return [...new Set(raw.map(normRoute).filter(Boolean))].slice(0, 100);
+  })();
+  const sectionList = [...new Set(asList(sections).filter((s): s is string => typeof s === 'string'))];
+  const reelsOff = showReels === false || String(showReels).toLowerCase() === 'false';
   const sectionSet = new Set(sectionList);
 
   const sectionsOut: HomeSectionsConfig = { ...DEFAULT_CONFIG.sections };
   for (const key of Object.keys(sectionsOut) as (keyof HomeSectionsConfig)[]) {
     if (key === 'reels') {
       // الريلز مزدوجة: مفتاح sections + مفتاح الباك show_reels — يكفي واحد فيهم
-      sectionsOut.reels = !sectionSet.has('reels') && showReels !== false;
+      sectionsOut.reels = !sectionSet.has('reels') && !reelsOff;
     } else {
       sectionsOut[key] = !sectionSet.has(key);
     }

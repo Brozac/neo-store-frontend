@@ -150,9 +150,6 @@ export default function AdminDashboard() {
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState('');
   const [scrapeUrl, setScrapeUrl] = useState('');
-  const [syncCategory, setSyncCategory] = useState('');
-  const [syncing, setSyncing] = useState(false);
-  const [syncMessage, setSyncMessage] = useState('');
 
   // ✨ حالات الفيديوهات والريلز
   const [syncingVideos, setSyncingVideos] = useState(false);
@@ -162,13 +159,7 @@ export default function AdminDashboard() {
 
   const [adminSearch, setAdminSearch] = useState('');
   const [availableCategories, setAvailableCategories] = useState<{ value: string; label: string }[]>([]);
-  const [syncingCats, setSyncingCats] = useState(false);
-  const [backfillingCats, setBackfillingCats] = useState(false);
 
-  const [singlePid, setSinglePid] = useState('');
-  const [syncingSingle, setSyncingSingle] = useState(false);
-  const [singleMessage, setSingleMessage] = useState('');
-  const [massSyncing, setMassSyncing] = useState(false);
 
   const [telemetry, setTelemetry] = useState<TelemetryState>({
     backendStatus: 'checking',
@@ -208,7 +199,7 @@ export default function AdminDashboard() {
         backendStatus: 'healthy',
         backendPing: Date.now() - startTime,
         pendingBaridiCount: Array.isArray(manualOrdersRes)
-          ? manualOrdersRes.filter((o: any) => o.status === 'pending').length
+          ? manualOrdersRes.filter((o: any) => o.status === 'manual').length
           : null,
         failedOrdersCount: Array.isArray(failedOrdersRes) ? failedOrdersRes.length : null,
         disputesCount: openDisputes,
@@ -259,69 +250,13 @@ export default function AdminDashboard() {
     if (adminSearch.trim()) router.push(`/admin/manage?search=${encodeURIComponent(adminSearch.trim())}`);
   };
 
-  const handleSyncCategories = async () => {
-    setSyncingCats(true);
-    try {
-      const res = await adminApi.post('/admin/sync-categories');
-      uiAlert(`✅ ${res.data.message}`);
-    } catch (err: any) { uiAlert(`❌ Error: ${err.response?.data?.error || 'Network Error'}`); }
-    finally { setSyncingCats(false); }
-  };
-
-  const handleBackfillCategories = async () => {
-    if (!await uiConfirm('This will update categories for all existing products in background. Continue?')) return;
-    setBackfillingCats(true);
-    try {
-      const res = await adminApi.post('/admin/backfill-categories');
-      uiAlert(`✅ ${res.data.message}`);
-    } catch (err: any) { uiAlert(`❌ Error: ${err.response?.data?.error || 'Server error'}`); }
-    finally { setBackfillingCats(false); }
-  };
-
-  const handleSyncCJ = async () => {
-    setSyncing(true);
-    setSyncMessage('⏳ Sync started in background. Check server logs.');
-    try {
-      const url = syncCategory ? `/sync-cj-products?keyword=${encodeURIComponent(syncCategory)}` : '/sync-cj-products';
-      const res = await adminApi.get(url);
-      setSyncMessage(`✅ ${res.data.message}`);
-    } catch (err: any) { setSyncMessage(`❌ Error: ${err.response?.data?.error || 'Failed to connect.'}`); }
-    finally { setSyncing(false); }
-  };
-
-  const handleSyncSingle = async () => {
-    if (!singlePid.trim()) return;
-    setSyncingSingle(true);
-    setSingleMessage('⏳ Sourcing product by PID from CJ...');
-    try {
-      const res = await adminApi.post('/admin/sync-single-product', { pid: singlePid.trim() });
-      setSingleMessage(`✅ ${res.data.message}`);
-      setSinglePid('');
-    } catch (err: any) { setSingleMessage(`❌ Error: ${err.response?.data?.error || 'Failed to sync.'}`); }
-    finally { setSyncingSingle(false); }
-  };
-
-  const handleMassSync = async () => {
-    if (!await uiConfirm('⚠️ This will fetch up to 1200 products from CJ. It will run in the background. Continue?')) return;
-    setMassSyncing(true);
-    setSyncMessage('🚀 Mass Sync Engine started in background! Check server logs.');
-    try {
-      await adminApi.get('/sync-cj-products');
-    } catch (err: any) {
-      setSyncMessage(`❌ Error: ${err.response?.data?.error || 'Failed to start mass sync.'}`);
-    } finally {
-      setTimeout(() => setMassSyncing(false), 3000);
-    }
-  };
-
   const handleSyncVideos = async () => {
     setSyncingVideos(true);
-    setSyncMessage('🎬 Multi-keyword video hunt started in background (~15 min)...');
     try {
       await adminApi.post('/admin/sync-videos');
       uiAlert('🎬 Video Sync v2 triggered! Check server logs in ~15 minutes for results.');
     } catch (err: any) {
-      setSyncMessage(`❌ Error: ${err.response?.data?.error || 'Failed to start video sync.'}`);
+      uiAlert(`❌ Video sync failed: ${err.response?.data?.error || 'Server error'}`);
     } finally {
       setSyncingVideos(false);
     }
@@ -354,7 +289,7 @@ export default function AdminDashboard() {
     const uploadData = new FormData();
     for (let i = 0; i < files.length; i++) uploadData.append('images', files[i]);
     try {
-      const res = await adminApi.post('/admin/upload', uploadData);
+      const res = await adminApi.post('/upload', uploadData); // الحقيقي /api/upload — /admin/upload ما كاينش (404)
       const urls = res.data.urls;
       setFormData(prev => ({
         ...prev,
@@ -432,7 +367,6 @@ const handleSubmit = async (e: React.FormEvent) => {
     { id: 'overview', label: 'Command Modules', icon: '⚡' },
     { id: 'reels', label: 'Watch & Shop Reels', icon: '🎬' },
     { id: 'add', label: 'Add Product', icon: '➕' },
-    { id: 'sync', label: 'CJ Sync & Sourcing', icon: '🔄' },
     { id: 'sourcing', label: '1688 Sourcing', icon: '🏭' },
     { id: 'coupons', label: 'Coupons & Promos', icon: '🎟️' },
     { id: 'events', label: 'System Events', icon: '📋' },
@@ -846,101 +780,6 @@ const handleSubmit = async (e: React.FormEvent) => {
                   {loading ? 'Publishing Product...' : 'Publish Product to Storefront'}
                 </button>
               </form>
-            </div>
-          )}
-
-          {/* 4. CJ Sync & Sourcing Tab */}
-          {activeTab === 'sync' && (
-            <div className="space-y-6">
-              <div>
-                <h2 className="text-lg font-black text-temu-black mb-1">CJ Automated Synchronization</h2>
-                <p className="text-xs text-gray-500 mb-6">Synchronize trending inventory or ingest targeted 1688 items</p>
-              </div>
-
-              <div className="p-5 bg-serene-mint rounded-xl border border-[#5F8271]/30">
-                <label className="block text-xs font-bold text-[#5F8271] uppercase tracking-wider mb-1">⚡ Ingest Single Sourced Product (PID) &bull; Auto Lightning Deal</label>
-                <p className="text-xs text-gray-500 mb-3">Instantly pull product from CJ using its PID and tag it automatically as an active Lightning Deal.</p>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={singlePid}
-                    onChange={(e) => setSinglePid(e.target.value)}
-                    placeholder="Enter CJ Product PID (e.g. 172938192)..."
-                    className="flex-1 bg-white border border-temu-gray-border-light rounded-xl px-4 py-3 text-sm text-temu-black focus:outline-none focus:border-[#5F8271]"
-                  />
-                  <button
-                    onClick={handleSyncSingle}
-                    disabled={syncingSingle}
-                    className="bg-[#5F8271] hover:bg-[#4E6F60] text-white font-bold px-6 py-3 rounded-xl transition disabled:opacity-50 whitespace-nowrap active:scale-95 cursor-pointer"
-                  >
-                    {syncingSingle ? 'Ingesting...' : 'Ingest & Deploy Deal ⚡'}
-                  </button>
-                </div>
-                {singleMessage && <p className={`mt-2 text-xs font-bold ${singleMessage.includes('✅') ? 'text-emerald-500' : 'text-red-500'}`}>{singleMessage}</p>}
-              </div>
-
-              <div className="p-5 bg-temu-offwhite rounded-xl border border-temu-gray-border-light">
-                <label className="block text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Sync Category Batch</label>
-                <div className="flex flex-col sm:flex-row gap-2 mb-4">
-                  <select
-                    value={syncCategory}
-                    onChange={(e) => setSyncCategory(e.target.value)}
-                    className="flex-1 bg-white border border-temu-gray-border-light rounded-xl px-4 py-3 text-sm text-temu-black focus:outline-none focus:border-[#5F8271]"
-                  >
-                    <option value="">🛍️ Trending / General Selection</option>
-                    <option value="clipper">🪒 Shavers & Grooming</option>
-                    <option value="smartphone">📱 Mobile Devices</option>
-                    <option value="kitchen">🍳 Kitchenware</option>
-                    <option value="jewelry">💍 Luxury Jewelry</option>
-                    <option value="beauty">💄 Personal Care</option>
-                    <option value="tool">🛠️ Hardware Tools</option>
-                    <option value="home decor">🏠 Home Accessories</option>
-                  </select>
-                  <button
-                    onClick={handleSyncCJ}
-                    disabled={syncing}
-                    className="bg-temu-black hover:bg-temu-dark text-white font-bold px-6 py-3 rounded-xl transition disabled:opacity-50 whitespace-nowrap active:scale-95 cursor-pointer"
-                  >
-                    {syncing ? 'Triggering...' : 'Run Category Sync'}
-                  </button>
-                </div>
-
-                <div className="pt-4 border-t border-temu-gray-border-light">
-                  <label className="block text-xs font-bold text-[#5F8271] uppercase tracking-wider mb-2">🚀 Mass Import Engine (1200 Products)</label>
-                  <button
-                    onClick={handleMassSync}
-                    disabled={massSyncing}
-                    className="w-full bg-linear-to-r from-[#5F8271] to-[#4E6F60] hover:brightness-110 text-white font-extrabold py-3 rounded-xl transition disabled:opacity-50 active:scale-95 flex items-center justify-center gap-2 shadow-lg shadow-[#5F8271]/20 cursor-pointer"
-                  >
-                    {massSyncing ? 'Engine Starting...' : 'Start Mass Import Engine'}
-                  </button>
-                </div>
-
-                {syncMessage && <p className="mt-3 text-xs font-bold text-gray-500">{syncMessage}</p>}
-              </div>
-
-              <div className="p-5 bg-temu-offwhite rounded-xl border border-temu-gray-border-light flex items-center justify-between flex-wrap gap-4">
-                <div>
-                  <h4 className="text-sm font-bold text-temu-black">CJ Categories Tree Architecture</h4>
-                  <p className="text-xs text-gray-500">Keep store taxonomy aligned with official CJ product mappings</p>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    onClick={handleSyncCategories}
-                    disabled={syncingCats}
-                    className="bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-2.5 rounded-xl text-xs transition disabled:opacity-50 cursor-pointer"
-                  >
-                    {syncingCats ? 'Syncing Tree...' : '1. Rebuild Tree'}
-                  </button>
-                  <button
-                    onClick={handleBackfillCategories}
-                    disabled={backfillingCats}
-                    className="bg-temu-black hover:bg-temu-dark text-white font-bold px-4 py-2.5 rounded-xl text-xs transition disabled:opacity-50 cursor-pointer"
-                  >
-                    {backfillingCats ? 'Updating Products...' : '2. Backfill Catalog'}
-                  </button>
-                </div>
-              </div>
             </div>
           )}
 

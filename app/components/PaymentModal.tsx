@@ -120,8 +120,7 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
           setError('Invalid payment redirect URL.');
           return;
         }
-        // 🩹 M#52 — احفظ order_number للعرض في صفحة الشكر
-        if (data.orderNumber) sessionStorage.setItem('last_order_number', data.orderNumber);
+        // (last_order_number محذوف — audit 2026-12-08: مكتوب بلا قارئ)
         window.location.href = data.url;
       } else {
         setError(data.error || `Failed to initiate ${method} payment.`);
@@ -175,7 +174,6 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
 
       const data = await res.json();
       if (res.ok && data.success) {
-        if (data.orderNumber) sessionStorage.setItem('last_order_number', data.orderNumber);
         setReceiptUploaded(true);
         clearCart();
       } else {

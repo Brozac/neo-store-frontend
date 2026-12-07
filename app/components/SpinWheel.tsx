@@ -40,10 +40,7 @@ export default function SpinWheel() {
     setIsSpinning(true);
     setResult(null);
 
-    // حفظ الإيميل في LocalStorage للتسويق
-    try {
-      localStorage.setItem('subscriber_email', email.trim());
-    } catch (err) {}
+    // (subscriber_email محذوف — audit 2026-12-08: مكتوب بلا قارئ)
 
     // اختيار الجائزة (ترجيح الفوز بنسبة 85% لرفع التحويل)
     const winningPool = segments.filter(s => s.value > 0);
@@ -74,7 +71,7 @@ export default function SpinWheel() {
         body: JSON.stringify({ pct: selectedSegment.value })
       });
       const claimData = await claimRes.json();
-      if (claimData.wheelToken) sessionStorage.setItem('wheel_token', claimData.wheelToken);
+      // (wheel_token write محذوف — audit 2026-12-08: مكتوب بلا قارئ)
       // 🩹 SECURITY-FIX (F-M4): النسبة الحقيقية من السيرفر (راندوم مرجّح سيرفر-سايد) —
       //   النتيجة المحلية للعجلة مجرد أنيميشن؛ الخصم الفعلي = قيمة الخادم.
       applyWheelDiscount(Number(claimData.pct) || 0);

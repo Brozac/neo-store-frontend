@@ -290,24 +290,53 @@ export async function adminSetProductCategory(
   return { ok: true, id: row.id, category: stored };
 }
 
-/** آخر 30 منتج / بحث بالعنوان أو ID — bare array */
+/**
+ * آخر 30 منتج / بحث بالعنوان أو ID — bare array
+ * 🩹 audit 2026-12-08 (manage wipe): SELECT كان بلا original_price/images/colors/sizes/
+ *   description/material → المودال كيتفتح بالحقول خاوية → أي Save كيمسحهم فعلياً.
+ *   دابا: كاملين + images/colors/sizes كيتحولو من JSON strings لأطواق (الصفحة كتوقع
+ *   Array.isArray) — حفظ بلا فقدان.
+ */
+const PRODUCT_EDIT_COLS = `id, title, price, original_price, image_url, images, description,
+  material, colors, sizes, category, stock_status, is_sourced, sales_count`;
+
+function shapeProductEdit(r: Row): Row {
+  const o: Row = { ...r };
+  for (const k of ['images', 'colors', 'sizes'] as const) {
+    const v = o[k];
+    if (typeof v === 'string' && v.trim()) {
+      try {
+        const parsed = JSON.parse(v) as unknown;
+        o[k] = Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+      } catch {
+        o[k] = [];
+      }
+    } else if (!Array.isArray(v)) {
+      o[k] = [];
+    }
+  }
+  return o;
+}
+
 export async function adminSearchProducts(db: D1DatabaseLike, q: string): Promise<Row[]> {
   const clean = String(q ?? '').trim();
   if (/^\d{1,10}$/.test(clean)) {
-    return d1All(
+    const rows = await d1All(
       db,
-      `SELECT id, title, price, image_url, stock_status, is_sourced, category, sales_count
+      `SELECT ${PRODUCT_EDIT_COLS}
          FROM products WHERE id = ? ORDER BY id DESC LIMIT 30`,
       [Number(clean)],
     );
+    return rows.map(shapeProductEdit);
   }
   const like = `%${clean.replace(/^%+|%+$/g, '').slice(0, 100)}%`;
-  return d1All(
+  const rows = await d1All(
     db,
-    `SELECT id, title, price, image_url, stock_status, is_sourced, category, sales_count
+    `SELECT ${PRODUCT_EDIT_COLS}
        FROM products WHERE title LIKE ? ORDER BY sales_count DESC, id DESC LIMIT 30`,
     [like],
   );
+  return rows.map(shapeProductEdit);
 }
 
 // ─── الفيديوهات ──────────────────────────────────────────────────────────

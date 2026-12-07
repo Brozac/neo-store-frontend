@@ -21,7 +21,7 @@ export default function SessionBridge() {
             headers: { 'Authorization': `Bearer ${session.laclarcToken}` },
             credentials: 'include',
           }).catch(() => {});
-          window.dispatchEvent(new Event('laclarc:token-synced')); // ✨ نبه المكونات
+          // (حدث 'laclarc:token-synced' محذوف — audit 2026-12-08: صفر مستمعين)
         }
       } catch {
         // silent — session optional

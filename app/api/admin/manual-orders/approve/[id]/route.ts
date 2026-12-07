@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { adminGuard } from '@/lib/admin-auth';
 import { withDb, statusFor } from '@/lib/admin-db';
 import { adminManualApprove } from '@/lib/admin-d1';
+import { pbFulfillRegularOrder } from '@/lib/pb/pb-fulfill';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,5 +33,8 @@ export async function PUT(
   if (r.ok === false) {
     return NextResponse.json({ error: r.error, status: r.status }, { status: statusFor(r) });
   }
+  // manual → paid: نفس عقد stripe/crypto — إطلاق حجز CJ خلفياً (fire-and-forget)
+  // + sweep */15 كيغطي أي فشل شبكة (fulfill_pick)
+  void pbFulfillRegularOrder(orderId);
   return NextResponse.json({ ok: true, message: String(r.message ?? 'Order approved') });
 }

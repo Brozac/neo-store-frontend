@@ -153,7 +153,10 @@ function SuccessContent() {
         });;
 
         const data = await res.json();
-        if (res.ok && data.success) {
+        // 🩹 audit 2026-12-08 (verified flag): crypto/verify كيرجع success:true + verified:false
+        //   على طلب غير مدفوع — بلا هاد الشرط الـ Purchase pixel + CAPI second-shot كيتطلقو
+        //   على فلوس ما دخلوش. verify-session كيرجع verified:true دوماً مع success:true.
+        if (res.ok && data.success && data.verified === true) {
           setVerifiedOrder(data);
 
           // 🆕 FILE 5: تتبع البكسل بـ eventID مطابق للسيرفر + items من الرد الموثّق

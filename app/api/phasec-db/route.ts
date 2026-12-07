@@ -537,7 +537,7 @@ export async function POST(req: Request) {
         const o = await d1First(
           db,
           `SELECT id, order_number, status, customer_name, customer_email, customer_phone,
-                  shipping_address, items, cj_order_number
+                  shipping_address, items, cj_order_number, stripe_session_id
              FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
@@ -582,6 +582,26 @@ export async function POST(req: Request) {
           ['REGULAR_BOOKED', orderId, JSON.stringify({ number: number.slice(0, 64), extra }), 'info'],
         );
         return NextResponse.json({ ok: true, r: { ok: true } });
+      }
+      case 'fulfill_pick': {
+        // الحزام الأمان تاع /api/orders/fulfill — طلبات مدفوعة بلا رقم CJ:
+        // أكتر من 10 دقايق · بلا exchange_token · بلا REGULAR_DEFERRED فآخر 24 ساعة
+        // (فشل عابر كيتعاود مرة فاليوم — الفشل الدائم كيبان فالطوابور الإدارية)
+        const rows = await d1All(
+          db,
+          `SELECT id, order_number, status FROM orders
+            WHERE status = 'paid'
+              AND (cj_order_number IS NULL OR cj_order_number = '')
+              AND (exchange_token IS NULL OR exchange_token = '')
+              AND updated_at < datetime('now', '-10 minutes')
+              AND NOT EXISTS (
+                SELECT 1 FROM system_events se
+                 WHERE se.event_type = 'REGULAR_DEFERRED' AND se.order_id = orders.id
+                   AND se.created_at > datetime('now', '-24 hours')
+              )
+            ORDER BY updated_at ASC LIMIT 10`,
+        );
+        return NextResponse.json({ ok: true, r: rows });
       }
       case 'regular_defer': {
         const orderId = Number(params.orderId);

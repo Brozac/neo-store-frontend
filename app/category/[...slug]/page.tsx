@@ -2,6 +2,7 @@
 // Task 21-e: كيقرا seo_title / seo_h1 / seo_content / seo_faqs من القاعدة
 // (عبر /api/categories/seo من الباكند) مع fallback كامل للسلوك القديم.
 import type { Metadata } from 'next';
+import { notFound } from 'next/navigation';
 import CategoryClient from './CategoryClient';
 import CategorySeoFooter from './CategorySeoFooter';
 import { fetchCategorySeo } from '@/lib/categorySeo';
@@ -79,6 +80,15 @@ export default async function CategoryPage({ params }: { params: Promise<{ slug:
   const { slug } = await params;
   const slugPath = slug.join('/');
   const seo = await fetchCategorySeo(slugPath);
+
+  // 🩹 audit 2026-12-08 (soft-404 farm): فئة غير موجودة فعلاً = 404 حقيقي (بلا HTML خاوي
+  //   كيتفهرس). الحسم من شجرة D1 — الشجرة فاشلة/خاوية (D1 down / fresh DB) = fail-open
+  //   زيادة على السلوك القديم (200) باش ما نتغاشروش صفحات صحيحة وقت outage.
+  const catTree = await dbCategoriesTree();
+  if (Array.isArray(catTree) && catTree.length > 0) {
+    const chain = findCategoryChain(catTree as CatNode[], slugPath);
+    if (!chain) notFound();
+  }
 
   // ═══ P0-SEO — بناء الـ JSON-LD (نفس النمط ديال صفحة المنتوج: @graph + escape) ═══
   // ✨ FIX-SITEURL — env-driven + بلا trailing slash (نفس نمط layout.tsx / site-jsonld.tsx)

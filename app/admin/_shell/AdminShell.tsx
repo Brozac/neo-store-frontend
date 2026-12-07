@@ -131,7 +131,7 @@ export default function AdminShell({
     ]);
 
     const countBaridi = Array.isArray(baridiRes)
-      ? baridiRes.filter((o: any) => o.status === 'pending').length
+      ? baridiRes.filter((o: any) => o.status === 'manual').length
       : null;
     const countFailed = Array.isArray(failedRes) ? failedRes.length : null;
     const dList = disputesRes?.data?.list ?? (Array.isArray(disputesRes?.data) ? disputesRes.data : null);

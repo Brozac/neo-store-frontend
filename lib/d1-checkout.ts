@@ -125,6 +125,7 @@ export async function d1ApplyCouponToTotal(
   db: D1DatabaseLike,
   code: unknown,
   secureTotal: number,
+  reserve = true,
 ): Promise<CouponResult> {
   const fail: CouponResult = { total: secureTotal, applied: false, discount: 0, clamped: false, coupon: null };
   if (!code || typeof secureTotal !== 'number' || secureTotal <= 0) return fail;
@@ -153,7 +154,9 @@ export async function d1ApplyCouponToTotal(
     discount = Math.min(discount, Math.max(0, secureTotal - 0.50));
 
     // حجز ذري — واحد برك كيربح على آخر استعمال متاح
-    if (coupon.max_uses !== undefined && coupon.max_uses !== null) {
+    // 🩹 audit 2026-12-08 (coupon burn): reserve=false (validate-coupon) = تحقق برك —
+    //   بلا حرق. الحرق الوحيد عند إنشاء الطلب (checkout/manual/crypto).
+    if (reserve && coupon.max_uses !== undefined && coupon.max_uses !== null) {
       const reserved = await d1First(
         db,
         `UPDATE coupons SET used_count = used_count + 1
@@ -174,6 +177,26 @@ export async function d1ApplyCouponToTotal(
   } catch (e) {
     console.warn('[d1-coupon] apply failed (fail-closed):', e instanceof Error ? e.message : e);
     return fail; // ✅ Fail-closed
+  }
+}
+
+/**
+ * 🩹 audit 2026-12-08 (coupon burn) — رجّع الحرق إلا فشل إنشاء الطلب من بعد
+ * (Stripe session / NP invoice / INSERT). MAX(...,0) = آمن حتى للكوبونات
+ * بلا سقف (ما كتحرقش أصلاً).
+ */
+export async function d1ReleaseCoupon(db: D1DatabaseLike, code: unknown): Promise<void> {
+  if (!code || typeof code !== 'string') return;
+  const cleanCode = code.toUpperCase().trim().slice(0, 50);
+  if (!cleanCode) return;
+  try {
+    await d1Run(
+      db,
+      `UPDATE coupons SET used_count = MAX(used_count - 1, 0) WHERE code = ? AND used_count > 0`,
+      [cleanCode],
+    );
+  } catch (e) {
+    console.warn('[d1-coupon] release failed (best-effort):', e instanceof Error ? e.message : e);
   }
 }
 

@@ -21,6 +21,7 @@ import {
 import {
   d1PrepareSecureItems,
   d1ApplyCouponToTotal,
+  d1ReleaseCoupon,
   d1GetOrCreateStripeCoupon,
   d1ResolveLivePid,
   d1AllowedCountries,
@@ -44,6 +45,8 @@ export async function POST(request: Request) {
   // 2) fallback أصلي — Stripe + D1 نيشان (الماستر الوحيد على الحافة)
   let orderId: number | null = null;
   let db: Awaited<ReturnType<typeof getD1>> = null;
+  // 🩹 audit 2026-12-08 (coupon burn): الكود المحروق كيتفرّج إلا فشل Stripe من بعد
+  let couponForRelease: string | undefined;
   try {
     if (!pbRateLimit(`checkout:${pbClientIp(request)}`, PB_LIMITS.checkout.max, PB_LIMITS.checkout.windowMs)) {
       return NextResponse.json({ error: PB_LIMIT_MESSAGES.checkout }, { status: 429 });
@@ -125,6 +128,9 @@ export async function POST(request: Request) {
     // ─── الكوبون عبر الـ Helper الموحد (fail-closed + حجز ذري) ───
     const { applied: couponApplied, discount: couponDiscount, clamped, coupon: couponRow } =
       await d1ApplyCouponToTotal(db, couponCode, serverTotal);
+    if (couponApplied && typeof couponCode === 'string') {
+      couponForRelease = couponCode; // burn فعلي وقع — إلا فشل Stripe كيتفرّج
+    }
 
     const stripeDiscounts: Record<string, unknown>[] = [];
     if (couponApplied && couponRow) {
@@ -218,6 +224,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ url: session.json.url });
   } catch (e) {
     // 🧹 فشل Stripe → pending كيتلغى ذرياً (لا يتيم فالـ Reconcile)
+    if (couponForRelease && db) await d1ReleaseCoupon(db, couponForRelease);
     if (orderId && db) {
       await d1Run(
         db,

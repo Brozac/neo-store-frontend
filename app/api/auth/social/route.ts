@@ -34,8 +34,9 @@ export async function POST(request: Request) {
 
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const { email, name, provider, idToken } = body;
-    if (!email || !provider) {
-      return NextResponse.json({ error: 'email and provider required' }, { status: 400 });
+    // 🔐 audit 2026-12-08 (ATO): idToken إجباري — بلاه أي واحد كيدخل بأي إيميل معروف
+    if (!email || !provider || typeof idToken !== 'string' || !idToken) {
+      return NextResponse.json({ error: 'email, provider and idToken required' }, { status: 400 });
     }
     if (!['google'].includes(String(provider))) {
       return NextResponse.json({ error: 'Unsupported provider' }, { status: 400 });
@@ -47,7 +48,8 @@ export async function POST(request: Request) {
     }
 
     // 🔐 HARDEN — Google tokeninfo (RS256 verification على Google side) + مطابقة الإيميل
-    if (idToken) {
+    // (idToken ولّى إجباري فوق — التحقق دوماً fail-closed)
+    {
       try {
         const infoRes = await fetch(
           `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(String(idToken))}`,

@@ -10,7 +10,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 import { NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
-import { backendFetch } from '@/lib/backend-server';
+import { adminGuard } from '@/lib/admin-auth';
 import {
   DEFAULT_CONFIG, sanitizeConfig, type SiteVisibilityConfig,
 } from '@/lib/siteConfig';
@@ -69,19 +69,10 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  // ─── 1. التحقق من الجلسة: نفس كوكي الأدمن كيتفحص عند الباك الحي ───
-  try {
-    await backendFetch('/api/admin/settings', { auth: true }); // 🩹 F-M2
-  } catch (err: unknown) {
-    const status = (err as { status?: number })?.status;
-    if (status === 401 || status === 403) {
-      return NextResponse.json({ error: 'Unauthorized — admin session required' }, { status: 401 });
-    }
-    return NextResponse.json(
-      { error: 'Cannot verify admin session right now (backend unreachable) — nothing was written' },
-      { status: 502 },
-    );
-  }
+  // ─── 1. التحقق من الجلسة: admin_token_next — تحقق محلي (🩹 audit 2026-12-08:
+  //   الباك الحي ب admin_token الميت كان 401 صامت → الحفظ عمرو ما وصل للتخزين) ───
+  const denied = await adminGuard(req);
+  if (denied) return denied;
 
   // ─── 2. التحقق من الشكل (fail-closed — أي شكل غالط يرفض كامل) ───
   let body: unknown;

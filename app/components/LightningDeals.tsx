@@ -25,11 +25,16 @@ export default function LightningDeals({ products }: { products: Product[] }) {
 
     const timer = setInterval(() => {
       const now = new Date();
-      const difference = target.getTime() - now.getTime();
-      if (difference <= 0) target.setHours(target.getHours() + 5);
+      let difference = target.getTime() - now.getTime();
+      if (difference <= 0) {
+        target.setHours(target.getHours() + 5);
+        difference = target.getTime() - now.getTime();
+      }
 
       const hours = Math.floor((difference % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
-      const minutes = Math.floor((difference % (1000 * 60)) / (1000 * 60));
+      // 🩹 audit 2026-12-08 (minutes math): الباقي بعد الساعات ÷ 60000 — القديم
+      //   كان difference % 60000 (ميلي ثانية 0-59999) ÷ 60000 = دائماً 0
+      const minutes = Math.floor((difference % (1000 * 60 * 60)) / (1000 * 60));
       const seconds = Math.floor((difference % (1000 * 60)) / 1000);
 
       setTimeLeft({ hours, minutes, seconds });

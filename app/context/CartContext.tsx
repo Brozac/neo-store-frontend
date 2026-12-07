@@ -83,7 +83,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (isMounted) {
       try {
         localStorage.setItem('cart', JSON.stringify(cart));
-        window.dispatchEvent(new Event('cartUpdated'));
+        // (حدث 'cartUpdated' محذوف — audit 2026-12-08: صفر مستمعين)
       } catch (e) {
         console.error("CartContext: Error saving cart", e);
       }
@@ -158,19 +158,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       ];
     });
 
-    // ✨ FLY_TO_CART_V1 — بثّ حدث الطيران للدوك (FlyToCart كيسمع عليه)
-    // نقطة عبور وحيدة: كل أزرار الإضافة فالموقع كتدوز من هنا
-    try {
-      window.dispatchEvent(
-        new CustomEvent('laclarc:added-to-cart', {
-          detail: {
-            image: product.image_url || product.image || '',
-          },
-        })
-      );
-    } catch (e) {
-      // فشل بثّ الحدث ما يوقفش الإضافة للسلة أبداً
-    }
+    // (بثّ 'laclarc:added-to-cart' محذوف — audit 2026-12-08: المستهم الوحيد
+    //  FlyToCart اتحذف مع الأيتام؛ الإضافة للسلة كتكمّل عادية)
 
     // 🆕 phase-abc — analytics beacon (add_to_cart → STORE_ANALYTICS، بلا DB)
     const pidNum = Number(product?.id);

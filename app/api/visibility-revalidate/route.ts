@@ -1,6 +1,6 @@
 import { revalidateTag } from 'next/cache';
 import { NextResponse } from 'next/server';
-import { backendFetch } from '@/lib/backend-server';
+import { adminGuard } from '@/lib/admin-auth';
 import { VISIBILITY_TAG } from '@/lib/visibilityServer';
 
 // ═══ v28 [total-vanish] — تفريغ كاش الظهور بعد الحفظ الإداري ═══════════
@@ -17,23 +17,11 @@ import { VISIBILITY_TAG } from '@/lib/visibilityServer';
 // (كوكي admin_token). /api مستثناة من الـ middleware (ما كتتصيدش).
 export const dynamic = 'force-dynamic';
 
-export async function POST() {
-  // 1) الجلسة الإدارية — نفس نمط app/api/site-config PUT
-  try {
-    await backendFetch('/api/admin/settings', { auth: true }); // 🩹 F-M2
-  } catch (err: unknown) {
-    const status = (err as { status?: number })?.status;
-    if (status === 401 || status === 403) {
-      return NextResponse.json(
-        { error: 'Unauthorized — admin session required' },
-        { status: 401 }
-      );
-    }
-    return NextResponse.json(
-      { error: 'Cannot verify admin session right now (backend unreachable) — nothing was purged' },
-      { status: 502 }
-    );
-  }
+export async function POST(req: Request) {
+  // 1) الجلسة الإدارية — admin_token_next تحقق محلي (🩹 audit 2026-12-08:
+  //   backendFetch بكوكي admin_token الميت كان كيرجع 401 صامت → التفريغ عمرو ما خدم)
+  const denied = await adminGuard(req);
+  if (denied) return denied;
 
   // 2) تفريغ وسم الظهور — الصفحات المتأثرة كتعاود التوليد عند أول طلب
   // (Next 16: revalidateTag(tag, profile) — 'max' = نفس نمط /api/revalidate)

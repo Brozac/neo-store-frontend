@@ -61,7 +61,6 @@ function ManageProductsContent() {
   const [editProduct, setEditProduct] = useState<Product | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const [isCategorizing, setIsCategorizing] = useState(false);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
   const [reviewProduct, setReviewProduct] = useState<Product | null>(null);
   const [reviewMessage, setReviewMessage] = useState('');
@@ -101,20 +100,6 @@ function ManageProductsContent() {
     const delayDebounceFn = setTimeout(fetchProducts, 300);
     return () => clearTimeout(delayDebounceFn);
   }, [searchQuery]);
-
-  const handleAutoCategorize = async () => {
-    if (!await uiConfirm('Run automated AI categorization for all inventory items?')) return;
-    setIsCategorizing(true);
-    try {
-      const res = await adminApi.post('/admin/auto-categorize');
-      uiAlert(`✅ ${res.data.message}`);
-      fetchProducts(); 
-    } catch (err: any) {
-      uiAlert(`❌ Failed: ${err.response?.data?.error || err.message}`);
-    } finally { 
-      setIsCategorizing(false); 
-    }
-  };
 
   const handleDelete = async (id: string | number) => {
     if (!await uiConfirm('Are you sure you want to hide this product from the store?')) return;
@@ -271,17 +256,6 @@ function ManageProductsContent() {
               <p className="text-xs text-gray-500">Control prices, categories, and Lightning Deals ⚡</p>
             </div>
 
-            <button 
-              onClick={handleAutoCategorize} 
-              disabled={isCategorizing} 
-              className="bg-emerald-50 hover:bg-emerald-100 text-emerald-600 border border-emerald-200 text-xs font-bold py-2.5 px-4 rounded-xl transition disabled:opacity-50 cursor-pointer flex items-center gap-2 whitespace-nowrap active:scale-95"
-            >
-              {isCategorizing ? (
-                <><div className="w-4 h-4 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div> Processing AI Rules...</>
-              ) : (
-                <>🤖 Run Auto-Categorizer</>
-              )}
-            </button>
           </div>
 
           {/* Quick Search Field */}

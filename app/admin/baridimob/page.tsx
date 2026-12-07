@@ -157,7 +157,7 @@ export default function BaridiMobOrdersAdmin() {
                 <div
                   key={order.id}
                   className={`bg-white border rounded-2xl p-6 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 transition ${
-                    order.status === 'pending' ? 'border-temu-error/40' : 'border-gray-200'
+                    order.status === 'manual' ? 'border-temu-error/40' : 'border-gray-200'
                   }`}
                 >
                   {/* Order & Customer Info */}
@@ -165,13 +165,13 @@ export default function BaridiMobOrdersAdmin() {
                     <div className="flex items-center gap-3 flex-wrap">
                       <h3 className="font-black text-temu-black text-base">Order #{order.id}</h3>
                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                        order.status === 'pending'
+                        order.status === 'manual'
                           ? 'bg-amber-50 text-amber-600 border border-amber-200'
                           : order.status === 'paid' || order.status === 'completed'
                           ? 'bg-emerald-50 text-emerald-600 border border-emerald-200'
                           : 'bg-red-50 text-red-500 border border-red-200'
                       }`}>
-                        {order.status === 'pending' ? 'Pending Review' : order.status}
+                        {order.status === 'manual' ? 'Pending Review' : order.status}
                       </span>
                       <span className="text-xs text-gray-400 font-mono">
                         {new Date(order.created_at).toLocaleString()}
@@ -217,7 +217,7 @@ export default function BaridiMobOrdersAdmin() {
                       </button>
                     )}
 
-                    {order.status === 'pending' && (
+                    {order.status === 'manual' && (
                       <>
                         <button
                           onClick={() => handleApprove(order.id, declaredDZD)}

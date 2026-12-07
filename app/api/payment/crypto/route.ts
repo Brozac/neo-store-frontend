@@ -4,7 +4,7 @@
 // الرد: {url: invoice_url, orderNumber} — نفس العقد
 import { NextResponse } from 'next/server';
 import { getD1 } from '@/lib/d1';
-import { d1PrepareSecureItems, d1ApplyCouponToTotal } from '@/lib/d1-checkout';
+import { d1PrepareSecureItems, d1ApplyCouponToTotal, d1ReleaseCoupon } from '@/lib/d1-checkout';
 import { d1Run, d1First } from '@/lib/admin-d1';
 import { pbRequireUser, pbSecret } from '@/lib/pb/pb-user';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
@@ -19,11 +19,14 @@ function extractUtm(body: Record<string, unknown>): {
 } {
   const s = (v: unknown, max: number) =>
     typeof v === 'string' && v ? v.slice(0, max) : null;
+  // 🩹 audit 2026-12-08 (UTM keys): المرسل (PaymentModal) كيصيفط utm:{utm_source,...}
+  //   — نقراو من الكائن أولاً ثم fallback للـ top-level (عقد create-checkout-session)
+  const u = (body.utm && typeof body.utm === 'object' ? body.utm : body) as Record<string, unknown>;
   return {
-    source: s(body.utm_source, 120),
-    medium: s(body.utm_medium, 120),
-    campaign: s(body.utm_campaign, 120),
-    clickId: s(body.click_id, 250),
+    source: s(u.utm_source, 120),
+    medium: s(u.utm_medium, 120),
+    campaign: s(u.utm_campaign, 120),
+    clickId: s(u.click_id, 250),
   };
 }
 
@@ -35,6 +38,8 @@ export async function POST(request: Request) {
   if (!npKey) {
     return NextResponse.json({ error: 'Crypto payments are temporarily unavailable.' }, { status: 503 });
   }
+  // 🩹 audit 2026-12-08 (coupon burn): معرف قبل try باش الـ catch يقدر يفرّج
+  let couponForRelease: string | undefined;
   try {
     let body: Record<string, unknown> = {};
     try {
@@ -58,11 +63,14 @@ export async function POST(request: Request) {
     if (!db) return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
 
     const { secureItems, serverTotal } = await d1PrepareSecureItems(db, body.items);
-    const { total: chargeTotal } = await d1ApplyCouponToTotal(
+    const couponCodeRaw = typeof body.couponCode === 'string' ? body.couponCode : undefined;
+    const { total: chargeTotal, applied: couponApplied } = await d1ApplyCouponToTotal(
       db,
-      typeof body.couponCode === 'string' ? body.couponCode : undefined,
+      couponCodeRaw,
       serverTotal,
     );
+    // 🩹 audit 2026-12-08 (coupon burn): release إلا فشل فاتورة NP من بعد الحرق
+    if (couponApplied) couponForRelease = couponCodeRaw;
 
     // العنوان المنظم (v2) ولا 'Pending' — Address Guard كيكفل البقية
     const fullAddress = hasCustomerDetails
@@ -91,8 +99,8 @@ export async function POST(request: Request) {
       )
       .bind(
         hasCustomerDetails ? String(customerName || '').trim() : 'Pending Crypto',
-        String(customerPhone || '').trim(),
         hasCustomerDetails ? customerEmail.trim().toLowerCase() : '',
+        String(customerPhone || '').trim(),
         fullAddress,
         chargeTotal,
         JSON.stringify(
@@ -136,8 +144,9 @@ export async function POST(request: Request) {
     });
     const np = (await npRes.json().catch(() => null)) as { id?: string; invoice_url?: string; message?: string } | null;
     if (!npRes.ok || !np?.invoice_url) {
-      // 🩹 قنّع الخطأ (كان يسرّب تفاصيل NowPayments للعميل)
+      // 🩹 قنّع الخطأ (كان يسرّب تفاصيل NowPayments للعميل) + رجّع الحرق ديال الكوبون
       console.warn('[pb-crypto] invoice failed:', npRes.status, np?.message || '');
+      if (couponForRelease) await d1ReleaseCoupon(db, couponForRelease);
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
     if (np.id) {
@@ -147,6 +156,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ url: np.invoice_url, orderNumber });
   } catch (e) {
     console.warn('[pb-crypto] failed:', e instanceof Error ? e.message : e);
+    if (couponForRelease) {
+      const dbCatch = await getD1();
+      if (dbCatch) await d1ReleaseCoupon(dbCatch, couponForRelease);
+    }
     return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
   }
 }

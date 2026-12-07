@@ -22,7 +22,7 @@
 // ⚠️ الأمان: auth إجبارية — بلا جلسة أدمن وبلا مفتاح → 401 دائماً.
 import { NextResponse } from 'next/server';
 import { revalidateTag } from 'next/cache';
-import { backendFetch } from '@/lib/backend-server';
+import { adminGuard } from '@/lib/admin-auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,15 +38,14 @@ interface PurgeBody {
 }
 
 // ─── auth: جلسة أدمن ولا مفتاح الجسر ─────────────────────────
+// 🩹 audit 2026-12-08 (purge chain): كان كيتحقق عبر backendFetch('/api/admin/settings')
+//   بكوكي admin_token القديم اللي login كيمسحو (Max-Age=0) → 401 صامت دائماً
+//   → اللوحة ما كانتش تفّرج الكاش بعد أي تعديل. دابا: admin_token_next (HS256)
+//   كيتحقق محلياً بـ adminGuard — صفر شبكة، fail-closed، مع حرس CSRF origin.
 async function authorized(req: Request): Promise<boolean> {
   const bridge = (process.env.PHASEC_BRIDGE_KEY || '').trim();
   if (bridge && (req.headers.get('x-phasec-key') || '') === bridge) return true;
-  try {
-    await backendFetch('/api/admin/settings', { auth: true }); // 🩹 F-M2 — نفس حرس visibility-revalidate
-    return true;
-  } catch {
-    return false; // بلا جلسة صالحة ولا مفتاح → مرفوض (fail-closed)
-  }
+  return (await adminGuard(req)) === null; // admin_token_next — تحقق محلي
 }
 
 // ─── استخراج معرف المنتج من المسار ───────────────────────
