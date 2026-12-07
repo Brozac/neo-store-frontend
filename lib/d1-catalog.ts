@@ -55,8 +55,33 @@ export function categoryMatchFrag(catParam: string): { frag: string; params: unk
   };
 }
 
+// ═══ DEADLINE GUARD (2026-12-07) — جذر الـ 504s المتقطعة (~300/يوم) ═══
+// العلق الموثق: استعلام D1 كيقدر يعلق (بلا resolve بلا reject) — withRetry
+// تاع الروت ما كيشوف حتى فشل (حيت ما كاين حتى throw) → الطلب كيبقى معلق
+// حتى للـ wall-clock → 504 من الحافة. الحل هنا فالـ choke point الوحيد:
+// deadline صارم 8s (القياسات الحية: القراءة العادية 50-300ms — الهامش ×25).
+// Timeout → undefined = نفس العقد tri-state الموثق فوق (فشل D1) → withRetry
+// كيعاود مرة وحدة → إلا بقى → المنادي كيرجع للمسار البديل الموثق (500) →
+// withEdgeCache v3 كيخدم stale-if-error → الزبون كيشوف آخر نسخة صالحة بدل
+// 504. الموقيت كيتصفى فكل الحالات (resolve/reject/timeout — حماية CPU-diet).
+const D1_DEADLINE_MS = 8_000;
+
+function withDeadline<T>(p: Promise<T>): Promise<T | undefined> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<undefined>((resolve) => {
+      t = setTimeout(() => resolve(undefined), D1_DEADLINE_MS);
+    }),
+  ]).finally(() => {
+    if (t !== undefined) clearTimeout(t);
+  });
+}
+
 async function d1All(db: D1DatabaseLike, sql: string, params: unknown[] = []): Promise<Row[]> {
-  const res = (await db.prepare(sql).bind(...params).all<Row>()) as { results?: Row[] };
+  const res = (await withDeadline(
+    db.prepare(sql).bind(...params).all<Row>(),
+  )) as { results?: Row[] } | undefined;
   return res?.results ?? [];
 }
 

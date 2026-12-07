@@ -66,6 +66,34 @@ function edgeCache(): CacheStoreLike | null {
   }
 }
 
+// ═══ v3 stale-if-error (2026-12-07) — الدبّاسة ═══
+// الدين line ديال D1 (d1All + withDeadline) ماعداش كيطلع 504 — ولكن 500
+// مازال ما مزيانش للزبون. matchStale كيقلب على آخر نسخة صالحة فالـ stale
+// pool (نفس URL بلا __cv + __stale=1) — إلا لقاها كيرجعها بعلامة STALE
+// و s-maxage صغير (60s — الطبقة القدامية ما كتخنزش القديم). fail-open:
+// أي خطأ = null = السلوك القديم حرفياً. المفتاح بلا __cv باش النسخ ديال
+// الإنقاذ كيعبرو bumps النسخة (كتخدم حتى بعد تعديل كاتالوگ).
+async function matchStale(rawUrl: string): Promise<Response | null> {
+  const cache = edgeCache();
+  if (!cache) return null;
+  try {
+    const u = new URL(rawUrl);
+    u.searchParams.delete('__cv');
+    u.searchParams.set('__stale', '1');
+    const hit = await cache.match(new Request(u.toString(), { method: 'GET' }));
+    if (!hit) return null;
+    const body = await hit.text();
+    const h = new Headers(hit.headers);
+    h.set('Cache-Control', 'public, s-maxage=60');
+    h.delete('Set-Cookie');
+    h.set(EDGE_CACHE_HEADER, 'STALE');
+    console.warn('[edge-cache] stale-if-error:', u.pathname + u.search.slice(0, 120));
+    return new Response(body, { status: 200, headers: h });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * كيغلف GET handler تاع روت كاطالوگ: يبني المفتاح من الـ URL الكامل
  * (path+query — كل page/search مختلف = مفتاح مختلف)، يجرب match، وإلا
@@ -103,7 +131,20 @@ export async function withEdgeCache(
   }
 
   // 2) MISS — تنفيذ فعلي + تخزين شرطي (200 + s-maxage + بلا no-store/private)
-  const res = await handler();
+  // 🛡️ v3 — stale-if-error: 5xx ولا throw من الأوريجين (علق D1→deadline→500)
+  // = جرب آخر نسخة صالحة قبل ما ترجع الخطأ للزبون.
+  let res: Response;
+  try {
+    res = await handler();
+    if (res.status >= 500) {
+      const stale = await matchStale(req.url);
+      if (stale) return stale;
+    }
+  } catch (e) {
+    const stale = await matchStale(req.url);
+    if (stale) return stale;
+    throw e;
+  }
   try {
     const cc = res.headers.get('Cache-Control') ?? '';
     const smax = cc.match(/s-maxage\s*=\s*(\d+)/i);
@@ -126,6 +167,19 @@ export async function withEdgeCache(
       putHeaders.delete('Set-Cookie');
       const putRes = new Response(body, { status: 200, headers: putHeaders });
       await cache.put(cacheKey, putRes);
+      // 🛡️ v3 stale pool — نسخة إنقاذ 7 أيام بلا __cv (كتعبّر bumps النسخة).
+      // كتخدم غير لحظة الفشل — fail-open: أي خطأ هنا ما كيحيدش الرد الأصلي.
+      try {
+        const su = new URL(cacheKey.url);
+        su.searchParams.delete('__cv');
+        su.searchParams.set('__stale', '1');
+        const sh = new Headers(putHeaders);
+        sh.set('Cache-Control', 'public, max-age=604800');
+        await cache.put(
+          new Request(su.toString(), { method: 'GET' }),
+          new Response(body, { status: 200, headers: sh }),
+        );
+      } catch { /* fail-open */ }
       try { res.headers.set(EDGE_CACHE_HEADER, 'MISS'); } catch { /* cosmetic */ }
       // 🔑 v2.1 — الطبقات مفصولة:
       //   zone cache (قدام) ← s-maxage=300s "soft" فقط — كل 300s الـ zone كتنقضي
@@ -143,6 +197,23 @@ export async function withEdgeCache(
       // 🔒 بلا s-maxage = محتوى ديناميكي (search · count · by-ids) — منع صريح:
       // workers zone cache كيكاشي الردود اللي بلا Cache-Control بنفسو!
       try { res.headers.set('Cache-Control', 'no-store'); } catch { /* cosmetic */ }
+      // 🛡️ v3 — stale pool للديناميكيين حتى هوما (search/count): ما كيتكاشاوش
+      // عادي حيت خاصهم freshness، ولكن نسخة إنقاذ كتنفع لحظة علق D1 →
+      // الزبون كيشوف نتائج قديمة بدل 500. fail-open كامل.
+      try {
+        const dbody = await res.clone().text();
+        const su = new URL(cacheKey.url);
+        su.searchParams.delete('__cv');
+        su.searchParams.set('__stale', '1');
+        const sh = new Headers(res.headers);
+        sh.set('Cache-Control', 'public, max-age=604800');
+        sh.delete('Set-Cookie');
+        sh.delete('Vary');
+        await cache.put(
+          new Request(su.toString(), { method: 'GET' }),
+          new Response(dbody, { status: 200, headers: sh }),
+        );
+      } catch { /* fail-open */ }
     }
   } catch (e) {
     console.warn('[edge-cache] put failed:', e instanceof Error ? `${e.name}: ${e.message}` : String(e));
