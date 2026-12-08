@@ -538,7 +538,7 @@ export async function POST(req: Request) {
         const o = await d1First(
           db,
           `SELECT id, order_number, status, customer_name, customer_email, customer_phone,
-                  shipping_address, items, cj_order_number, stripe_session_id
+                  shipping_address, items, cj_order_number, stripe_session_id, total
              FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
@@ -563,6 +563,7 @@ export async function POST(req: Request) {
               shipping_address: (o.shipping_address as string) ?? null,
               items,
               cj_order_number: (o.cj_order_number as string) ?? null,
+              total: (o.total as number) ?? 0,
             },
           },
         });
@@ -588,6 +589,10 @@ export async function POST(req: Request) {
         // الحزام الأمان تاع /api/orders/fulfill — طلبات مدفوعة بلا رقم CJ:
         // أكتر من 10 دقايق · بلا exchange_token · بلا REGULAR_DEFERRED فآخر 24 ساعة
         // (فشل عابر كيتعاود مرة فاليوم — الفشل الدائم كيبان فالطوابور الإدارية)
+        // 🩹 CJ-FUND (2026-12-09): defers ديال `cj_insufficient_balance` (الرصيد
+        //    خاوي/ما كافيش) كيتعاودو كل 20 دقيقة — إدخال الفلوس فالـ CJ wallet
+        //    كيكمّل الحجز أوتوماتيكياً (JIT) — وسقف 72 ساعة بلا تمويل = وقف
+        //    نهائي للـ retry (الطلب كيبقى مرئي فالطوابور الإدارية)
         const rows = await d1All(
           db,
           `SELECT id, order_number, status FROM orders
@@ -599,8 +604,49 @@ export async function POST(req: Request) {
                 SELECT 1 FROM system_events se
                  WHERE se.event_type = 'REGULAR_DEFERRED' AND se.order_id = orders.id
                    AND se.created_at > datetime('now', '-24 hours')
+                   AND (json_extract(se.details, '$.reason') IS NULL
+                        OR json_extract(se.details, '$.reason') != 'cj_insufficient_balance')
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM system_events se
+                 WHERE se.event_type = 'REGULAR_DEFERRED' AND se.order_id = orders.id
+                   AND json_extract(se.details, '$.reason') = 'cj_insufficient_balance'
+                   AND se.created_at > datetime('now', '-20 minutes')
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM system_events se
+                 WHERE se.event_type = 'REGULAR_DEFERRED' AND se.order_id = orders.id
+                   AND json_extract(se.details, '$.reason') = 'cj_insufficient_balance'
+                   AND se.created_at <= datetime('now', '-72 hours')
               )
             ORDER BY updated_at ASC LIMIT 10`,
+        );
+        return NextResponse.json({ ok: true, r: rows });
+      }
+      case 'funding_pick': {
+        // 🩹 CJ-FUND (2026-12-09): الاستئناف السريع ديال الطلبات الموقوفة على
+        //    التمويل — كيتستدعى من reconcile wallet_check غير ملي الرصيد > 0.
+        //    throttle 2 دقيقة لكل طلب (الـ defer الجديد كيعاود يضبط التوقيت)،
+        //    وسقف 72 ساعة كيمنع اللوب الأبدي إلا المالك ما عطاش الرصيد.
+        const rows = await d1All(
+          db,
+          `SELECT id, order_number, status FROM orders
+            WHERE status = 'paid'
+              AND (cj_order_number IS NULL OR cj_order_number = '')
+              AND (exchange_token IS NULL OR exchange_token = '')
+              AND EXISTS (
+                SELECT 1 FROM system_events se
+                 WHERE se.event_type = 'REGULAR_DEFERRED' AND se.order_id = orders.id
+                   AND json_extract(se.details, '$.reason') = 'cj_insufficient_balance'
+                   AND se.created_at > datetime('now', '-72 hours')
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM system_events se
+                 WHERE se.event_type = 'REGULAR_DEFERRED' AND se.order_id = orders.id
+                   AND json_extract(se.details, '$.reason') = 'cj_insufficient_balance'
+                   AND se.created_at > datetime('now', '-2 minutes')
+              )
+            ORDER BY updated_at ASC LIMIT 5`,
         );
         return NextResponse.json({ ok: true, r: rows });
       }
