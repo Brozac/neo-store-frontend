@@ -23,12 +23,21 @@ async function logJitAuthFailed(db: Awaited<ReturnType<typeof getD1>>): Promise<
   if (now - lastJitAuthEventAt < 10 * 60 * 1000) return;
   lastJitAuthEventAt = now;
   if (!db) return;
-  const { d1Run } = await import('@/lib/admin-d1');
-  void d1Run(
-    db,
-    'INSERT INTO system_events (event_type, details, severity) VALUES (?, ?, ?)',
-    ['NP_JIT_AUTH', JSON.stringify({ endpoint: 'payment/?invoiceId', http: 401 }), 'warning'],
-  ).catch(() => {});
+  try {
+    // 🩹 NP-F5: waitUntil — الـ INSERT الخلفي بلاه كيموت مع الرد
+    const { getPbRuntime } = await import('@/lib/pb/pb-env');
+    const rt = await getPbRuntime();
+    const { d1Run } = await import('@/lib/admin-d1');
+    rt.waitUntil(
+      d1Run(
+        db,
+        'INSERT INTO system_events (event_type, details, severity) VALUES (?, ?, ?)',
+        ['NP_JIT_AUTH', JSON.stringify({ endpoint: 'payment/?invoiceId', http: 401 }), 'warning'],
+      ).catch(() => {}),
+    );
+  } catch {
+    /* خارج Workers */
+  }
 }
 
 export async function POST(request: Request) {

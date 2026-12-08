@@ -14,6 +14,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getD1 } from '@/lib/d1';
 import { d1Run, d1First } from '@/lib/admin-d1';
 import { pbSecret } from '@/lib/pb/pb-user';
+import { getPbRuntime } from '@/lib/pb/pb-env';
 import { pbFulfillRegularOrder } from '@/lib/pb/pb-fulfill';
 import { sendEmail } from '@/lib/emails';
 import { orderConfirmation, orderSubject, type OrderEmailItem } from '@/lib/email-templates';
@@ -77,21 +78,29 @@ function verifySig(
 //    بين الداشبورد والوركر، كل الدفعات الحقيقية كيموتو بلا أثر. دابا: event مضبوط
 //    (throttle 10د — NP كيعاود الإرسال) حتى يبان فأحداث الأدمن.
 let lastSigEventAt = 0;
-function logSigRejected(
+async function logSigRejected(
   reason: string,
   db: Awaited<ReturnType<typeof getD1>>,
   extra: Record<string, unknown> = {},
-): void {
+): Promise<void> {
   console.warn('[pb-crypto-ipn] sig rejected:', reason, extra);
   const now = Date.now();
   if (now - lastSigEventAt < 10 * 60 * 1000) return; // throttle — ما نغرقيش الأحداث
   lastSigEventAt = now;
   if (!db) return;
-  void d1Run(
-    db,
-    'INSERT INTO system_events (event_type, details, severity) VALUES (?, ?, ?)',
-    ['NP_IPN_SIG_REJECTED', JSON.stringify({ reason, ...extra }), 'critical'],
-  ).catch(() => {});
+  try {
+    // 🩹 NP-F5: waitUntil إجباري — بلاه الـ INSERT الخلفي كيموت ملي كيرجع الـ 400
+    const rt = await getPbRuntime();
+    rt.waitUntil(
+      d1Run(
+        db,
+        'INSERT INTO system_events (event_type, details, severity) VALUES (?, ?, ?)',
+        ['NP_IPN_SIG_REJECTED', JSON.stringify({ reason, ...extra }), 'critical'],
+      ).catch(() => {}),
+    );
+  } catch {
+    /* خارج Workers — الـ console.warn كافي */
+  }
 }
 
 export async function POST(request: Request) {
@@ -101,7 +110,7 @@ export async function POST(request: Request) {
     const receivedSig = request.headers.get('x-nowpayments-sig');
     if (!ipnSecret || !receivedSig) {
       // 🩹 NP-F3: كيتسجل — بلا سر فالوركر ولا بلا هيدر من NP = الويبهوك ميت
-      logSigRejected(ipnSecret ? 'missing_sig_header' : 'missing_ipn_secret', db ?? null, {
+      await logSigRejected(ipnSecret ? 'missing_sig_header' : 'missing_ipn_secret', db ?? null, {
         hasSecret: Boolean(ipnSecret),
       });
       return new NextResponse('Missing signature', { status: 400 });
@@ -112,7 +121,7 @@ export async function POST(request: Request) {
     try {
       body = JSON.parse(rawBody) as Record<string, unknown>;
     } catch {
-      logSigRejected('unparseable_body', db ?? null);
+      await logSigRejected('unparseable_body', db ?? null);
       return new NextResponse('Bad payload', { status: 400 });
     }
     // 🩹 NP-F4: تحقق ضد الصيغ الثلاثة (raw · top-level · recursive) — نفس السر، كلها صحيحة إن تمت مطابقتها
@@ -120,7 +129,7 @@ export async function POST(request: Request) {
     if (!verdict.ok) {
       // 🩹 NP-F3: التوقيع ما تطابق فكل الصيغ — السر فالداشبورد ما هواش نفس اللي فالوركر.
       //    هادي هي الخللة الصامتة اللي كتقتل كل الدفعات الحقيقية — دابا كتبان فالأحداث.
-      logSigRejected('invalid_signature', db ?? null, {
+      await logSigRejected('invalid_signature', db ?? null, {
         sigLen: String(receivedSig).length,
       });
       return new NextResponse('Invalid signature', { status: 400 });
@@ -201,8 +210,12 @@ export async function POST(request: Request) {
       return new NextResponse('OK', { status: 200 });
     }
 
-    // حجز CJ + إيميل التأكيد — خلفياً (fire-and-forget)
-    void (async () => {
+    // حجز CJ + إيميل التأكيد — خلفياً ولكن بـ waitUntil إجباري
+    // 🩹 NP-F5: بلا waitUntil، الـ isolate كيتقتل ملي كيرجع الـ Response → الحجز والإيميل كيضيعو!
+    try {
+      const rt = await getPbRuntime();
+      rt.waitUntil(
+        (async () => {
       try {
         await pbFulfillRegularOrder(orderId);
         // (كان phasef_pixel_items) — بنود الطلب من JSON (title/image/qty/price)
@@ -249,7 +262,18 @@ export async function POST(request: Request) {
       } catch (e) {
         console.warn('[pb-crypto-ipn] bg failed:', e instanceof Error ? e.message : e);
       }
-    })();
+      })(),
+      );
+    } catch {
+      // خارج Workers — fail-open: التنفيذ المباشر احتياطي
+      void (async () => {
+        try {
+          await pbFulfillRegularOrder(orderId);
+        } catch (e) {
+          console.warn('[pb-crypto-ipn] bg-fallback failed:', e instanceof Error ? e.message : e);
+        }
+      })();
+    }
 
     return new NextResponse('OK', { status: 200 });
   } catch (e) {
