@@ -222,9 +222,12 @@ export async function htmlCacheFetch(
     try {
       const hit = await cache.match(new Request(normKey, { method: 'GET' }));
       if (hit) {
-        const out = hit.clone();
-        try { out.headers.set(EDGE_HTML_HEADER, 'HIT'); } catch { /* cosmetic */ }
-        return out;
+        // 🔑 نعاود نبني الـ Response — headers ديال cache.match immutable
+        // (الـ .set كان كيرمي بصمت والعلامة ما كتبانش للقياس)
+        const body = await hit.arrayBuffer();
+        const h = new Headers(hit.headers);
+        h.set(EDGE_HTML_HEADER, 'HIT');
+        return new Response(body, { status: hit.status, headers: h });
       }
     } catch { /* fail-open */ }
   }
