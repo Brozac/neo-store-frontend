@@ -1,10 +1,14 @@
 // POST /api/payment/crypto/callback — Phase F (مرآة الأصلي): NowPayments IPN
-// HMAC-SHA512 على الجسم المرتّب + x-nowpayments-sig · finished/confirmed → pending→paid ذرياً
+// HMAC-SHA512 + x-nowpayments-sig · finished/confirmed → pending→paid ذرياً
 // Address Guard (Pending/N/A) → manual + CRYPTO_NO_ADDRESS critical
 // نجاح → fulfill على rpc (fire-and-forget) + إيميل تأكيد
 // 🩹 NP-F1: trim ديال السر قبل HMAC (الرسمي: PHP trim($this->ipn_secret) · SDK كيدير secret.trim())
 // 🩹 NP-F2: payment_id كيجي رقم فالـ IPN الرسمي (مثال التوثيق: "payment_id":123456789) — نقبلو الاثنين
 // 🩹 NP-C3: بوابة price_amount (توصية الرسمي على الـ re-deposits: check the amount in IPN)
+// 🩹 NP-F4 (blindspot 2026-12-09): الرسمي كيوقع top-level sort برك (PHP ksort+json_encode ·
+//    Node JSON.stringify(params, Object.keys(params).sort())) — والمرآة كانت recursive.
+//    الرسمي كيوقع الصيغ الثلاثة المحتملة (raw bytes · top-level · recursive) — الكل HMAC بسر واحد،
+//    قبول أي وحدة آمن ومطابق لكل تطبيقات NP المحتملة.
 import { NextResponse } from 'next/server';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getD1 } from '@/lib/d1';
@@ -31,6 +35,42 @@ function sortObject(obj: unknown): unknown {
 
 function looksFakeAddress(raw: string): boolean {
   return !raw || raw === 'Pending' || /N\/A/i.test(raw);
+}
+
+// 🩹 NP-F4: الترتيب top-level فقط — المكافئ الحرفي لـ PHP ksort($data)+json_encode($data)
+//   (nested objects كيتسلسلوا بالترتيب الأصلي اللي وصلو به)
+function sortTopLevel(body: Record<string, unknown>): Record<string, unknown> {
+  return Object.keys(body)
+    .sort()
+    .reduce<Record<string, unknown>>((acc, key) => {
+      acc[key] = body[key];
+      return acc;
+    }, {});
+}
+
+// 🩹 NP-F4: التحقق ضد الصيغ الثلاثة المحتملة — raw bytes (وقع-ما-أرسل) ·
+//   top-level (الرسمي PHP) · recursive (التنفيذ القديم). كلها HMAC بنفس السر —
+//   أي وحدة كتطابق = توقيع صحيح بلا شك.
+function verifySig(
+  receivedSig: string,
+  rawBody: string,
+  body: Record<string, unknown>,
+  ipnSecret: string,
+): { ok: boolean; variant: string } {
+  const secret = String(ipnSecret).trim();
+  const candidates: Array<[string, string]> = [
+    ['raw', rawBody],
+    ['toplevel', JSON.stringify(sortTopLevel(body))],
+    ['recursive', JSON.stringify(sortObject(body))],
+  ];
+  const received = Buffer.from(String(receivedSig));
+  for (const [variant, payload] of candidates) {
+    const expected = Buffer.from(createHmac('sha512', secret).update(payload).digest('hex'));
+    if (expected.length === received.length && timingSafeEqual(expected, received)) {
+      return { ok: true, variant };
+    }
+  }
+  return { ok: false, variant: 'none' };
 }
 
 // 🩹 NP-F3 (blindspot 2026-12-09): رفض التوقيع كان صامت 100% — إلا ما تطابقش سر IPN
@@ -66,18 +106,22 @@ export async function POST(request: Request) {
       });
       return new NextResponse('Missing signature', { status: 400 });
     }
-    const body = (await request.json()) as Record<string, unknown>;
-    const sorted = JSON.stringify(sortObject(body));
-    // 🩹 NP-F1: trim ديال السر قبل HMAC — نفس الرسمي (PHP: trim($this->ipn_secret) · SDK: secret.trim())
-    const expectedSig = createHmac('sha512', String(ipnSecret).trim()).update(sorted).digest('hex');
-    const a = Buffer.from(expectedSig);
-    const b = Buffer.from(String(receivedSig));
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      // 🩹 NP-F3: التوقيع ما تطابق — السر فالداشبورد ما هواش نفس اللي فالوركر.
+    // 🩹 NP-F4: الجسم الخام مطلوب للتحقق ضد صيغة raw (وقع-ما-أرسل)
+    const rawBody = await request.text();
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(rawBody) as Record<string, unknown>;
+    } catch {
+      logSigRejected('unparseable_body', db ?? null);
+      return new NextResponse('Bad payload', { status: 400 });
+    }
+    // 🩹 NP-F4: تحقق ضد الصيغ الثلاثة (raw · top-level · recursive) — نفس السر، كلها صحيحة إن تمت مطابقتها
+    const verdict = verifySig(receivedSig, rawBody, body, String(ipnSecret));
+    if (!verdict.ok) {
+      // 🩹 NP-F3: التوقيع ما تطابق فكل الصيغ — السر فالداشبورد ما هواش نفس اللي فالوركر.
       //    هادي هي الخللة الصامتة اللي كتقتل كل الدفعات الحقيقية — دابا كتبان فالأحداث.
       logSigRejected('invalid_signature', db ?? null, {
         sigLen: String(receivedSig).length,
-        expectedLen: a.length,
       });
       return new NextResponse('Invalid signature', { status: 400 });
     }
