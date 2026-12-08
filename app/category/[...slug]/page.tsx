@@ -11,13 +11,45 @@ import { dbCategoriesTree } from '@/lib/db-reads';
 
 // 🆕 P0-SEO (ISR-BUDGET 2026-12-05) — نفس عقد صفحة المنتوج (revalidate=86400)
 // و sitemap-categories («الـ route ماعندوش داعي يخدم كل طلبية»):
-// الـ shell كاملو server-cached 24h — الـ SEO كيتجاب بكاش يومي أصلاً + شجرة
+// الـ shell كاملو server-cached — الـ SEO كيتجاب بكاش يومي أصلاً + شجرة
 // الفئات إيقاعها يومي (CJ sync) — والـ feed ديال المنتوجات خدام client-side
 // حي (الزائر ما كيشوف والو). بلا هادشي: كل pageview فئة = قراءة شجرة زايدة
 // من D1 — نفس الدرس ديال idx-boost/mosaic-h (162M صف/24h): كل قراءة متكررة
 // غير الضرورية = بار. الحفظ الإداري كيتفرّغ عبر /api/revalidate
 // (tag: categories-tree) + revalidation يومي أوتوماتيكي.
-export const revalidate = 86400;
+// ⚡ cpu-diet v2 (2026-12-08) — 86400 → 1800: تحقق حي كتلاقى الصفحة كيصيفط
+//   "private, no-cache, no-store" (Next 16 كيحسب catch-all بلا
+//   generateStaticParams dynamic) → كل كليك = SSR كامل، والـ zone rule
+//   ديال override_origin ما كتقدرش تعمر (no-store كيتحترم). الحل من
+//   الجذره: revalidate=1800 (تعديل أدمن ≤30د) + generateStaticParams تحت
+//   (الحضور ديالها هو اللي كيقلب الـ headers لـ s-maxage=1800 — حتى بلا
+//   build-time prerender، نفس ما كيبان حي فصفحة المنتوج).
+export const revalidate = 1800;
+
+// ⚡ cpu-diet v2 (2026-12-08) — نفس نمط صفحة المنتوج (generateStaticParams):
+// بلاها Next 16 كيعامل catch-all الديناميكي no-store حتى مع revalidate.
+// pre-generate أول 300 مسار من شجرة D1 وقت البيلد — الباقي on-demand —
+// وفشل D1 وقت البيلد = [] = كامل on-demand (fail-open، الـ headers
+// كيبانو حيت الدالة حاضرة).
+export async function generateStaticParams(): Promise<{ slug: string[] }[]> {
+  const paths: string[] = [];
+  const walk = (nodes: CatNode[] | undefined, prefix = ''): void => {
+    for (const node of nodes || []) {
+      const slug = typeof node?.slug === 'string' ? node.slug : '';
+      if (!slug) continue;
+      const path = prefix ? `${prefix}/${slug}` : slug;
+      paths.push(path);
+      walk(node.children as CatNode[] | undefined, path);
+    }
+  };
+  try {
+    const tree = await dbCategoriesTree();
+    if (Array.isArray(tree) && tree.length > 0) walk(tree as CatNode[]);
+  } catch {
+    // fail-open — [] = كامل on-demand (نفس سلوك اليوم، غير headers مزيانين)
+  }
+  return paths.slice(0, 300).map((p) => ({ slug: p.split('/') }));
+}
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string[] }> }): Promise<Metadata> {
   const { slug } = await params;
