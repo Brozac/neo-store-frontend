@@ -17,7 +17,7 @@
 import { NextResponse } from 'next/server';
 import { getD1 } from '@/lib/d1';
 import { d1PrepareSecureItems, d1ApplyCouponToTotal, d1ReleaseCoupon } from '@/lib/d1-checkout';
-import { d1Run } from '@/lib/admin-d1';
+import { assignOrderNumber } from '@/lib/order-number';
 import { pbRequireUser, pbSecret, pbOriginOk } from '@/lib/pb/pb-user';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 import { getPbRuntime } from '@/lib/pb/pb-env';
@@ -211,8 +211,8 @@ export async function POST(request: Request) {
       if (couponForRelease) await d1ReleaseCoupon(db, couponForRelease);
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
-    const orderNumber = `LC-${new Date().getFullYear()}-${String(orderId).padStart(5, '0')}`;
-    await d1Run(db, 'UPDATE orders SET order_number = ? WHERE id = ?', [orderNumber, orderId]);
+    // LC-YYYY-NNNNN الموحد (lib/order-number) — UNIQUE INDEX مضمون DB-level
+    const orderNumber = await assignOrderNumber(db, orderId);
 
     return NextResponse.json({ success: true, orderNumber });
   } catch (e) {

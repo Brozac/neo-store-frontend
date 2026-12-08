@@ -9,6 +9,7 @@ import { uiAlert, uiConfirm } from '../../../lib/ui-dialog'; // F#72 · MWG dial
 
 interface Order {
   id: number;
+  order_number?: string | null;     // LC-YYYY-NNNNN — الرقم الذكي الموحد
   total_amount: number;
   status: string;
   payment_method: string;
@@ -104,8 +105,12 @@ export default function FailedOrdersAdmin() {
     }
   };
 
-  const handleApprove = async (id: number) => {
-    if (!await uiConfirm(`Trigger background retry for Order #${id} to CJ Dropshipping?`)) return;
+  // LC-YYYY-NNNNN الموحد — الرقم الذكي كيبان فاللوحة، fallback: #id للطلبات القديمة
+  const orderRef = (o: { id?: number; order_number?: string | null }) =>
+    o?.order_number || `#${o?.id ?? '?'}`;
+
+  const handleApprove = async (id: number, orderNumber?: string) => {
+    if (!await uiConfirm(`Trigger background retry for Order ${orderNumber || `#${id}`} to CJ Dropshipping?`)) return;
     setActionLoading(id);
     try {
       const res = await adminApi.put(`/admin/retry-fulfillment/${id}`);
@@ -118,12 +123,12 @@ export default function FailedOrdersAdmin() {
     }
   };
 
-  const handleReject = async (id: number) => {
-    if (!await uiConfirm(`Are you sure you want to cancel and mark Order #${id} as cancelled?`)) return;
+  const handleReject = async (id: number, orderNumber?: string) => {
+    if (!await uiConfirm(`Are you sure you want to cancel and mark Order ${orderNumber || `#${id}`} as cancelled?`)) return;
     setActionLoading(id);
     try {
       await adminApi.put(`/admin/manual-orders/reject/${id}`);
-      uiAlert(`✅ Order #${id} has been marked as cancelled.`);
+      uiAlert(`✅ Order ${orderNumber || `#${id}`} has been marked as cancelled.`);
       fetchOrders(); 
     } catch (error: any) {
       uiAlert(`❌ Cancellation failed: ${error.response?.data?.error || 'Server error'}`);
@@ -190,7 +195,7 @@ export default function FailedOrdersAdmin() {
                 {/* Order Diagnostics */}
                 <div className="flex-1 min-w-0 space-y-2">
                   <div className="flex items-center gap-3 flex-wrap">
-                    <h3 className="font-black text-temu-black text-base">Order #{order.id}</h3>
+                    <h3 className="font-black text-temu-black text-base">Order {orderRef(order)}</h3>
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-red-50 text-red-500 border border-red-200">
                       Stalled in Fulfillment
                     </span>
@@ -259,7 +264,7 @@ export default function FailedOrdersAdmin() {
 
                   <button 
                     type="button"
-                    onClick={() => handleApprove(order.id)}
+                    onClick={() => handleApprove(order.id, order.order_number || undefined)}
                     disabled={actionLoading === order.id}
                     className="flex-1 lg:flex-none bg-linear-to-r from-[#5F8271] to-[#4E6F60] hover:brightness-110 text-white px-5 py-3 rounded-xl text-xs font-extrabold transition cursor-pointer active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2 shadow-md shadow-[#5F8271]/20"
                   >
@@ -275,7 +280,7 @@ export default function FailedOrdersAdmin() {
 
                   <button 
                     type="button"
-                    onClick={() => handleReject(order.id)}
+                    onClick={() => handleReject(order.id, order.order_number || undefined)}
                     disabled={actionLoading === order.id}
                     className="bg-red-50 hover:bg-red-100 text-red-500 border border-red-200 px-3.5 py-3 rounded-xl text-xs font-bold transition cursor-pointer active:scale-95 disabled:opacity-50"
                   >
@@ -294,7 +299,7 @@ export default function FailedOrdersAdmin() {
           <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
             <div className="flex justify-between items-center border-b border-gray-100 pb-3">
               <div>
-                <h3 className="font-black text-base text-gray-900">Order #{selectedOrder.id} Items</h3>
+                <h3 className="font-black text-base text-gray-900">Order {orderRef(selectedOrder)} Items</h3>
                 <p className="text-xs text-gray-400">Total Billed: ${Number(selectedOrder.total_amount).toFixed(2)}</p>
               </div>
               <button onClick={() => setIsItemsModalOpen(false)} className="text-gray-400 hover:text-black font-bold p-1">

@@ -120,6 +120,9 @@ const PHASE3_CREATE_STATEMENTS = [
     created_at  TEXT DEFAULT (datetime('now'))
   )`,
   `CREATE INDEX IF NOT EXISTS idx_shipment_order ON shipment_events(order_id, event_time)`,
+  // 🩹 ضمان تفرد رقم الطلب LC-YYYY-NNNNN على مستوى قاعدة البيانات (طلب المالك 2026-12-08) —
+  //    NULLs القديمة مسموحة فSQLite UNIQUE · نفس الفهرس كيتخلق lazy فlib/order-number.ts
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_order_number ON orders(order_number)`,
   `CREATE TABLE IF NOT EXISTS cj_webhook_heartbeat (
     id        INTEGER PRIMARY KEY,
     last_at   TEXT NOT NULL,

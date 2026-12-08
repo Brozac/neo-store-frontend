@@ -27,6 +27,7 @@ import {
   d1AllowedCountries,
 } from '@/lib/d1-checkout';
 import { d1Run, d1First } from '@/lib/admin-d1';
+import { assignOrderNumber } from '@/lib/order-number';
 import { pbRateLimit, pbClientIp, PB_LIMITS, PB_LIMIT_MESSAGES } from '@/lib/pb/pb-limiter';
 import { writeAnalyticsEvent } from '@/lib/analytics';
 
@@ -124,6 +125,9 @@ export async function POST(request: Request) {
     );
     if (!orderRow) return NextResponse.json({ error: GENERIC_ERROR }, { status: 500 });
     orderId = Number(orderRow.id);
+    // 🩹 مطلب المالك — رقم الطلب LC-YYYY-NNNNN يتخزن حتى فمسار Stripe
+    // (كان ناقص هنا → Stripe orders كانو كيبانو Order #id — bug screenshot 121)
+    const orderNumber = await assignOrderNumber(db, orderId);
 
     // ─── الكوبون عبر الـ Helper الموحد (fail-closed + حجز ذري) ───
     const { applied: couponApplied, discount: couponDiscount, clamped, coupon: couponRow } =
@@ -198,6 +202,7 @@ export async function POST(request: Request) {
       ],
       metadata: {
         orderId: orderId.toString(),
+        orderNumber,
         couponCode: couponApplied ? String(couponCode).toUpperCase() : '',
         utmSource,
         utmCampaign: utmCampaign || '',
