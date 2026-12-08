@@ -164,6 +164,7 @@ async function storeBoth(
   ttl: number,
   body: string,
   srcHeaders: Headers,
+  status: number, // 🔑 الحالة الحقيقية — الـ 404 كيتخزن 404 (ماشي 200 وهمية)
 ): Promise<void> {
   const cache = htmlCache();
   if (!cache) return;
@@ -173,15 +174,16 @@ async function storeBoth(
   h.set('Cache-Control', `public, max-age=${ttl}`);
   await cache.put(
     new Request(normKey, { method: 'GET' }),
-    new Response(body, { status: 200, headers: h }),
+    new Response(body, { status, headers: h }),
   );
   const sk = staleKeyOf(normKey);
-  if (sk) {
+  // pool الإنقاذ للـ 200 فقط — الـ 404 ما كيحتاجش نسخة إنقاذ
+  if (status === 200 && sk) {
     const sh = new Headers(h);
     sh.set('Cache-Control', `public, max-age=${STALE_TTL_S}`);
     await cache.put(
       new Request(sk, { method: 'GET' }),
-      new Response(body, { status: 200, headers: sh }),
+      new Response(body, { status, headers: sh }),
     );
   }
 }
@@ -249,7 +251,7 @@ export async function htmlCacheFetch(
   if (ttl) {
     try {
       const body = await res.clone().text();
-      await storeBoth(normKey, ttl, body, res.headers);
+      await storeBoth(normKey, ttl, body, res.headers, res.status);
       try { res.headers.set(EDGE_HTML_HEADER, 'MISS'); } catch { /* cosmetic */ }
     } catch { /* fail-open — الرد الأصلي كيرجع كيف ما كان */ }
   }
