@@ -15,6 +15,9 @@
 // ═══════════════════════════════════════════════════════════════════════
 import worker from './.open-next/worker.js';
 import { runScheduledTask } from './lib/cron-runner';
+// ⚡ cpu-diet v2 (2026-12-08) — كاش HTML بمفتاح normalized (بلا fbclid/utm)
+// في دخلة الـ Worker — تفاصيل العقد فـ lib/worker-html-cache.ts
+import { htmlCacheFetch } from './lib/worker-html-cache';
 
 // 🔑 إجباري — الـ Durable Object تاع طابور الـ revalidate خاصو يتصدّر من نفس
 // الـ entrypoint (درس حي من dry-run: "Your Worker depends on the following
@@ -34,8 +37,11 @@ const laclarcWorker = {
     env: CfCronEnv,
     ctx: WorkerCtxLike,
   ): Promise<Response> {
-    // نفس المسار حرفياً — كل منطق الموقع داخل OpenNext (routes API وكل شيء)
-    return openNext.fetch(request, env, ctx);
+    // ⚡ cpu-diet v2 — كاتالوگ HTML GET = كاش بمفتاح normalized قبل OpenNext
+    // (HIT ≈ 1-2ms بدل SSR كامل 140-150ms) · أي حاجة أخرى = نفس المسار حرفياً
+    return htmlCacheFetch(request, env as unknown as Record<string, unknown>, () =>
+      openNext.fetch(request, env, ctx),
+    );
   },
 
   async scheduled(
