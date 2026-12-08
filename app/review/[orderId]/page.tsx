@@ -112,7 +112,8 @@ export default function ReviewPage() {
           <div className="text-center mb-6">
             <span className="text-4xl"><GlassIcon ch="⭐" size="xs" /></span>
             <h1 className="text-xl font-black text-temu-black mt-2">How was your experience?</h1>
-            <p className="text-xs text-gray-500 mt-1">Order #{orderId} — Delivered <GlassIcon ch="✅" size="xs" /></p>
+            {/* LC-YYYY-NNNNN الموحد — fallback: #id للطلبات القديمة */}
+            <p className="text-xs text-gray-500 mt-1">Order {order?.orderNumber || `#${orderId}`} — Delivered <GlassIcon ch="✅" size="xs" /></p>
           </div>
 
           {items.length > 0 && (

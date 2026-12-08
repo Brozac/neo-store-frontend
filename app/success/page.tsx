@@ -268,7 +268,8 @@ function SuccessContent() {
             </span>
             <h1 className="text-2xl font-black text-[#2E4057]">Payment Confirmed!</h1>
             <p className="text-xs text-gray-500 mt-1">
-              Your parcel is now in automated dispatch. Order #{verifiedOrder?.orderId || orderIdParam || 'Confirmed'}.
+              {/* LC-YYYY-NNNNN الموحد — orderNumber من verify · fallback: order_id القديم */}
+              Your parcel is now in automated dispatch. Order {verifiedOrder?.orderNumber || (verifiedOrder?.orderId ? `#${verifiedOrder.orderId}` : orderIdParam) || 'Confirmed'}.
             </p>
           </div>
         </div>

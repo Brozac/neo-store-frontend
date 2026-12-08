@@ -25,7 +25,7 @@ export async function GET(
     // (كان phasef_review_verify) — التوكن على orders.review_token + حالة delivered
     const o = await d1First(
       db,
-      `SELECT id, customer_name, status, review_submitted_at, items
+      `SELECT id, order_number, customer_name, status, review_submitted_at, items
          FROM orders WHERE id = ? AND review_token = ? LIMIT 1`,
       [id, token],
     );
@@ -52,6 +52,7 @@ export async function GET(
     }
     return NextResponse.json({
       orderId: Number(o.id),
+      orderNumber: (o as Record<string, unknown>).order_number ?? null,
       customerName: (o.customer_name as string) ?? undefined,
       items,
     });

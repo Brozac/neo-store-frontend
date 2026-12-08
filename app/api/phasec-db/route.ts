@@ -466,7 +466,8 @@ export async function POST(req: Request) {
         const row = await d1First(
           db,
           `SELECT total AS total_amount, customer_email, customer_phone, customer_name, customer_city,
-                  utm_source, utm_campaign, click_id, stripe_session_id, payment_method, items
+                  utm_source, utm_campaign, click_id, stripe_session_id, payment_method, items,
+                  order_number
              FROM orders WHERE id = ? LIMIT 1`,
           [orderId],
         );
@@ -620,7 +621,7 @@ export async function POST(req: Request) {
         // + status (الـ Rust كيحتاجو باش ما يعاودش advance لحالة عميقة)
         const rows = await d1All(
           db,
-          `SELECT id, status, cj_order_number FROM orders
+          `SELECT id, order_number, status, cj_order_number FROM orders
             WHERE cj_order_number IS NOT NULL AND cj_order_number != ''
               AND tracking_number IS NULL
               AND status IN ('processing','shipped','paid')

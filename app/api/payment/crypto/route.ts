@@ -6,6 +6,7 @@ import { NextResponse } from 'next/server';
 import { getD1 } from '@/lib/d1';
 import { d1PrepareSecureItems, d1ApplyCouponToTotal, d1ReleaseCoupon } from '@/lib/d1-checkout';
 import { d1Run, d1First } from '@/lib/admin-d1';
+import { assignOrderNumber } from '@/lib/order-number';
 import { pbRequireUser, pbSecret } from '@/lib/pb/pb-user';
 import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 
@@ -124,8 +125,8 @@ export async function POST(request: Request) {
     if (!orderId) {
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
-    const orderNumber = `LC-${new Date().getFullYear()}-${String(orderId).padStart(5, '0')}`;
-    await d1Run(db, 'UPDATE orders SET order_number = ? WHERE id = ?', [orderNumber, orderId]);
+    // LC-YYYY-NNNNN الموحد (lib/order-number) — UNIQUE INDEX مضمون DB-level
+    const orderNumber = await assignOrderNumber(db, orderId);
 
     const frontendUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://laclarc.com';
     const npRes = await fetch('https://api.nowpayments.io/v1/invoice', {

@@ -8,6 +8,7 @@ import { uiAlert, uiConfirm } from '../../../lib/ui-dialog'; // F#72 · MWG dial
 
 interface Order {
   id: number;
+  order_number?: string | null;     // LC-YYYY-NNNNN — الرقم الذكي الموحد
   customer_name?: string;
   customer_phone?: string;
   customer_email?: string;
@@ -44,9 +45,13 @@ export default function BaridiMobOrdersAdmin() {
 
   // ═══ 🆕 v2 — Verification إجباري: الأدمن كيدخل المبلغ الفعلي من الـ receipt ═══
   // الـ backend كيسجل BARIDIMOB_VERIFIED في system_events (declared vs actual) — audit trail كامل
-  const handleApprove = async (id: number, declared: number) => {
+  // LC-YYYY-NNNNN الموحد — الرقم الذكي فالتنبيهات واللوحة، fallback: #id
+  const orderRef = (o: { id?: number; order_number?: string | null }) =>
+    o?.order_number || `#${o?.id ?? '?'}`;
+
+  const handleApprove = async (id: number, declared: number, orderNumber?: string) => {
     const input = window.prompt(
-      `⚠️ VERIFICATION REQUIRED — Order #${id}\n\n` +
+      `⚠️ VERIFICATION REQUIRED — Order ${orderNumber || `#${id}`}\n\n` +
       `Declared total: ${declared.toLocaleString()} DZD\n\n` +
       `Open the receipt, verify the transfer, then enter the amount ACTUALLY received (DZD):`
     );
@@ -60,7 +65,7 @@ export default function BaridiMobOrdersAdmin() {
     const mismatch = Math.abs(verified - declared) > 1;
     if (mismatch) {
       const proceed = await uiConfirm(
-        `⚠️ AMOUNT MISMATCH — Order #${id}\n\n` +
+        `⚠️ AMOUNT MISMATCH — Order ${orderNumber || `#${id}`}\n\n` +
         `Declared:  ${declared.toLocaleString()} DZD\n` +
         `Received:  ${verified.toLocaleString()} DZD\n` +
         `Gap:       ${(declared - verified).toLocaleString()} DZD\n\n` +
@@ -76,7 +81,7 @@ export default function BaridiMobOrdersAdmin() {
         declared_amount: declared,
         mismatch: mismatch,
       });
-      uiAlert(`✅ ${res.data.message || `Order #${id} approved — dispatching to CJ in background.`}`);
+      uiAlert(`✅ ${res.data.message || `Order ${orderNumber || `#${id}`} approved — dispatching to CJ in background.`}`);
       fetchOrders();
     } catch (error: any) {
       uiAlert(`❌ Approval failed: ${error.response?.data?.error || 'Server error'}`);
@@ -86,21 +91,21 @@ export default function BaridiMobOrdersAdmin() {
   };
 
   // ═══ 🆕 v2 — Reject بسبب إجباري (audit trail) ═══
-  const handleReject = async (id: number) => {
+  const handleReject = async (id: number, orderNumber?: string) => {
     const reason = window.prompt(
-      `Reject Order #${id}?\n\nReason (required — recorded in audit trail):`
+      `Reject Order ${orderNumber || `#${id}`}?\n\nReason (required — recorded in audit trail):`
     );
     if (reason === null) return; // cancel
     if (!reason.trim()) {
       uiAlert('❌ A rejection reason is required.');
       return;
     }
-    if (!await uiConfirm(`Confirm: Order #${id} will be CANCELLED?\nReason: ${reason.trim()}`)) return;
+    if (!await uiConfirm(`Confirm: Order ${orderNumber || `#${id}`} will be CANCELLED?\nReason: ${reason.trim()}`)) return;
 
     setActionLoading(id);
     try {
       await adminApi.put(`/admin/manual-orders/reject/${id}`, { reason: reason.trim() });
-      uiAlert(`✅ Order #${id} rejected — reason recorded.`);
+      uiAlert(`✅ Order ${orderNumber || `#${id}`} rejected — reason recorded.`);
       fetchOrders();
     } catch (error: any) {
       uiAlert(`❌ Rejection failed: ${error.response?.data?.error || 'Server error'}`);
@@ -163,7 +168,7 @@ export default function BaridiMobOrdersAdmin() {
                   {/* Order & Customer Info */}
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex items-center gap-3 flex-wrap">
-                      <h3 className="font-black text-temu-black text-base">Order #{order.id}</h3>
+                      <h3 className="font-black text-temu-black text-base">Order {orderRef(order)}</h3>
                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                         order.status === 'manual'
                           ? 'bg-amber-50 text-amber-600 border border-amber-200'
@@ -220,7 +225,7 @@ export default function BaridiMobOrdersAdmin() {
                     {order.status === 'manual' && (
                       <>
                         <button
-                          onClick={() => handleApprove(order.id, declaredDZD)}
+                          onClick={() => handleApprove(order.id, declaredDZD, order.order_number || undefined)}
                           disabled={actionLoading === order.id}
                           className="flex-1 lg:flex-none bg-linear-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-white px-5 py-3 rounded-xl text-xs font-extrabold transition cursor-pointer active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
                         >
@@ -235,7 +240,7 @@ export default function BaridiMobOrdersAdmin() {
                         </button>
 
                         <button
-                          onClick={() => handleReject(order.id)}
+                          onClick={() => handleReject(order.id, order.order_number || undefined)}
                           disabled={actionLoading === order.id}
                           className="bg-red-50 hover:bg-red-100 text-red-500 border border-red-200 px-4 py-3 rounded-xl text-xs font-bold transition cursor-pointer active:scale-95 disabled:opacity-50"
                         >

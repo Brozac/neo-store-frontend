@@ -131,11 +131,12 @@ export async function POST(request: Request) {
       console.log(`[pb-jit] order #${orderId} already locked/processed`);
     }
 
-    // 4) الرد الفوري — نفس الشكل بالضبط
+    // 4) الرد الفوري — نفس الشكل بالضبط (+ orderNumber للمكتبة الذكية LC-YYYY-NNNNN)
     return NextResponse.json({
       success: true,
       verified: true,
       orderId: Number(fullOrder.id),
+      orderNumber: (fullOrder as Record<string, unknown>).order_number ?? null,
       amount: paidAmount,
       currency: String(session.currency || 'USD').toUpperCase() || 'USD',
       customerEmail: fullOrder.customer_email,

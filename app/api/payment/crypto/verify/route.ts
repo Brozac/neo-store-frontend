@@ -31,10 +31,10 @@ export async function POST(request: Request) {
     const db = await getD1();
     if (!db) return NextResponse.json({ success: false, error: 'Failed to verify crypto payment' }, { status: 500 });
 
-    // (كان phasef_crypto_context) — قراءة مباشرة
+    // (كان phasef_crypto_context) — قراءة مباشرة (+ order_number للرد)
     const ctxRow = await d1First(
       db,
-      'SELECT id, total, status, payment_method FROM orders WHERE id = ? LIMIT 1',
+      'SELECT id, total, status, payment_method, order_number FROM orders WHERE id = ? LIMIT 1',
       [orderId],
     );
     if (!ctxRow) return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 });
@@ -43,6 +43,7 @@ export async function POST(request: Request) {
       total_amount: Number(ctxRow.total),
       status: String(ctxRow.status ?? ''),
       payment_method: String(ctxRow.payment_method ?? ''),
+      order_number: String((ctxRow as Record<string, unknown>).order_number ?? ''),
     };
 
     const verifiedAmount = parseFloat(String(ctx.total_amount));
@@ -52,6 +53,7 @@ export async function POST(request: Request) {
         success: true,
         verified,
         orderId: ctx.id,
+        orderNumber: ctx.order_number || null,
         amount: verifiedAmount,
         currency: 'USD',
         status,
