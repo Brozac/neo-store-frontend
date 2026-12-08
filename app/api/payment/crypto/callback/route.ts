@@ -33,11 +33,37 @@ function looksFakeAddress(raw: string): boolean {
   return !raw || raw === 'Pending' || /N\/A/i.test(raw);
 }
 
+// 🩹 NP-F3 (blindspot 2026-12-09): رفض التوقيع كان صامت 100% — إلا ما تطابقش سر IPN
+//    بين الداشبورد والوركر، كل الدفعات الحقيقية كيموتو بلا أثر. دابا: event مضبوط
+//    (throttle 10د — NP كيعاود الإرسال) حتى يبان فأحداث الأدمن.
+let lastSigEventAt = 0;
+function logSigRejected(
+  reason: string,
+  db: Awaited<ReturnType<typeof getD1>>,
+  extra: Record<string, unknown> = {},
+): void {
+  console.warn('[pb-crypto-ipn] sig rejected:', reason, extra);
+  const now = Date.now();
+  if (now - lastSigEventAt < 10 * 60 * 1000) return; // throttle — ما نغرقيش الأحداث
+  lastSigEventAt = now;
+  if (!db) return;
+  void d1Run(
+    db,
+    'INSERT INTO system_events (event_type, details, severity) VALUES (?, ?, ?)',
+    ['NP_IPN_SIG_REJECTED', JSON.stringify({ reason, ...extra }), 'critical'],
+  ).catch(() => {});
+}
+
 export async function POST(request: Request) {
   try {
+    const db = await getD1();
     const ipnSecret = await pbSecret('NOWPAYMENTS_IPN_SECRET');
     const receivedSig = request.headers.get('x-nowpayments-sig');
     if (!ipnSecret || !receivedSig) {
+      // 🩹 NP-F3: كيتسجل — بلا سر فالوركر ولا بلا هيدر من NP = الويبهوك ميت
+      logSigRejected(ipnSecret ? 'missing_sig_header' : 'missing_ipn_secret', db ?? null, {
+        hasSecret: Boolean(ipnSecret),
+      });
       return new NextResponse('Missing signature', { status: 400 });
     }
     const body = (await request.json()) as Record<string, unknown>;
@@ -47,6 +73,12 @@ export async function POST(request: Request) {
     const a = Buffer.from(expectedSig);
     const b = Buffer.from(String(receivedSig));
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      // 🩹 NP-F3: التوقيع ما تطابق — السر فالداشبورد ما هواش نفس اللي فالوركر.
+      //    هادي هي الخللة الصامتة اللي كتقتل كل الدفعات الحقيقية — دابا كتبان فالأحداث.
+      logSigRejected('invalid_signature', db ?? null, {
+        sigLen: String(receivedSig).length,
+        expectedLen: a.length,
+      });
       return new NextResponse('Invalid signature', { status: 400 });
     }
 
@@ -59,7 +91,6 @@ export async function POST(request: Request) {
       return new NextResponse('OK', { status: 200 });
     }
 
-    const db = await getD1();
     if (!db) return new NextResponse('Error', { status: 500 });
 
     // 🩹 NP-C3: بوابة المبلغ — فاتورتنا price_amount = total الأوردر (USD)؛ دفعة بمبلغ مختلف

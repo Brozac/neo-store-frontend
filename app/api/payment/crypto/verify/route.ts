@@ -13,6 +13,24 @@ import { pbRateLimit, pbClientIp } from '@/lib/pb/pb-limiter';
 
 export const dynamic = 'force-dynamic';
 
+// 🩹 NP-C4 (blindspot 2026-12-09): لستة الدفعات بـ invoiceId فNP كتطلب Bearer JWT (ماشي x-api-key)
+//    → الاستجواب كيرجع 401 صامت دائماً (شوف probe 2026-12-09). IPN هو المرجع الأول — هنا غير
+//    كنزيد الرؤية حتى ما يبقاش مجهول علاش JIT ما كيجيب نتيجة، بلا إغراق فالأحداث (throttle 10د).
+let lastJitAuthEventAt = 0;
+async function logJitAuthFailed(db: Awaited<ReturnType<typeof getD1>>): Promise<void> {
+  console.warn('[pb-crypto-verify] JIT invoiceId lookup unauthorized (NP requires JWT for payment list)');
+  const now = Date.now();
+  if (now - lastJitAuthEventAt < 10 * 60 * 1000) return;
+  lastJitAuthEventAt = now;
+  if (!db) return;
+  const { d1Run } = await import('@/lib/admin-d1');
+  void d1Run(
+    db,
+    'INSERT INTO system_events (event_type, details, severity) VALUES (?, ?, ?)',
+    ['NP_JIT_AUTH', JSON.stringify({ endpoint: 'payment/?invoiceId', http: 401 }), 'warning'],
+  ).catch(() => {});
+}
+
 export async function POST(request: Request) {
   if (!pbRateLimit(`crypto-verify:${pbClientIp(request)}`, 20, 10 * 60 * 1000)) {
     return NextResponse.json({ success: false, error: 'Too many requests' }, { status: 429 });
@@ -83,6 +101,9 @@ export async function POST(request: Request) {
       `https://api.nowpayments.io/v1/payment/?invoiceId=${encodeURIComponent(invoiceId)}&limit=5`,
       { headers: { 'x-api-key': npKey }, signal: AbortSignal.timeout(20000) },
     );
+    if (npRes.status === 401) {
+      await logJitAuthFailed(db);
+    }
     const np = (await npRes.json().catch(() => null)) as {
       data?: Array<{ payment_status?: string; order_id?: unknown; price_amount?: unknown }>;
     } | null;
