@@ -311,7 +311,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         initialReviews={initialReviews}
         relatedProducts={relatedProducts}
       />
-      <ProductViewBeacon productId={product.id} />
+      <ProductViewBeacon productId={product.id} title={product.title} price={product.price} />
     </>
   );
 }

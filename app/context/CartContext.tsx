@@ -3,6 +3,7 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { sendAnalyticsBeacon } from '@/lib/beacon';
+import { trackMeta, META_CURRENCY } from '@/lib/meta-events';
 
 export type Product = {
   id: number | string;
@@ -166,6 +167,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (Number.isFinite(pidNum) && pidNum > 0) {
       sendAnalyticsBeacon('add_to_cart', { productId: Math.floor(pidNum) });
     }
+
+    // 🆕 2026-12-09 — Meta AddToCart (قمع الإعلانات أوروبا/أمريكا) — نفس قاعدة
+    // الكمية اللي فالـ setCart فوق (Math.min/Math.max) باش القيمة مطابقة للسلة
+    const metaQty = Math.min(
+      MAX_ITEM_QUANTITY,
+      Math.max(1, incomingQuantity !== undefined ? incomingQuantity : (Number(product.quantity) || 1))
+    );
+    trackMeta('AddToCart', {
+      content_ids: [String(product.vid || product.id)],
+      content_type: 'product',
+      content_name: (product.title || product.name || 'Product').trim(),
+      value: parsePrice(product.price) * metaQty,
+      currency: META_CURRENCY,
+      quantity: metaQty,
+    });
   }, []);
 
   // ✨ تدعم حذف المنتجات سواء بالمفتاح الموحد أو بالطريقة القديمة (productId, color, size)

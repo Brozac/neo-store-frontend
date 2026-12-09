@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createCheckoutSession } from '../../lib/checkout';
 import { useRouter } from 'next/navigation';
 import { useCart } from '../context/CartContext';
 import { getStoredUtm } from '../components/UtmTracker';
+import { trackMeta, META_CURRENCY } from '@/lib/meta-events';
 import GlassIcon from '@/components/ui/GlassIcon';
 
 // ═══════════════════════════════════════════════════════════════════
@@ -44,6 +45,21 @@ export default function CheckoutPage() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  // 🆕 2026-12-09 — Meta InitiateCheckout (قمع الإعلانات أوروبا/أمريكا) —
+  // مرة وحدة لكل زيارة للـ checkout (ref guard)، قيمة السلة قبل الخصومات
+  const metaCheckoutFired = useRef(false);
+  useEffect(() => {
+    if (!isMounted || metaCheckoutFired.current || cart.length === 0) return;
+    metaCheckoutFired.current = true;
+    trackMeta('InitiateCheckout', {
+      content_ids: cart.map(i => String(i.vid || i.id)),
+      content_type: 'product',
+      num_items: cart.reduce((c, i) => c + (Number(i.quantity) || 1), 0),
+      value: Math.round(cartTotal * 100) / 100,
+      currency: META_CURRENCY,
+    });
+  }, [isMounted, cart, cartTotal]);
 
   const prepareItems = () =>
     cart.map(item => ({
