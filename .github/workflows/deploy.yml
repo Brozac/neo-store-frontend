@@ -36,6 +36,11 @@ jobs:
         run: npm ci
 
       - name: Build OpenNext bundle (CF_SLIM)
+        env:
+          # Meta Pixel (فيسبوك — حملة أوروبا/أمريكا 2026-12-09): نفس الـ ID ديال CAPI
+          # (laclarc-api META_CAPI_PIXEL_ID) باش Purchases والزيارات يتجمعو فنفس الـ pixel.
+          # NEXT_PUBLIC_* كتبنى فالـ JS وقت البناء — runtime binding ما كافيش.
+          NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}
         run: npm run cf:build
 
       - name: Deploy to Cloudflare Workers
