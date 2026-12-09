@@ -14,7 +14,7 @@ import { ImageResponse } from 'next/og';
 // 🆕 OG image ديناميكي — يولد عند أول طلب ويُخزن (بلا صيانة)
 // يُستخدم تلقائياً من layout.tsx (يستبدل /hero-image.jpg الغائب)
 export const runtime = 'nodejs';
-export const alt = 'Laclarc — Global Curated Marketplace';
+export const alt = 'Laclarc — Global Curated Marketplace · Pay with Crypto (BTC · ETH · USDT)';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
@@ -75,8 +75,30 @@ export default function OGImage() {
         </div>
 
         {/* الوصف */}
-        <div style={{ fontSize: 32, color: 'rgba(255,255,255,0.85)', marginBottom: 40 }}>
+        <div style={{ fontSize: 32, color: 'rgba(255,255,255,0.85)', marginBottom: 26 }}>
           Curated Lifestyle · Electric Grooming · Trending Essentials
+        </div>
+
+        {/* 🪙 Crypto-first (تسويق أوروبا/أمريكا 2026-12-09): بادج الدفع بالكريبتو
+            — هادا هو الكارت اللي كيبان فـ Facebook بهاد الشارة */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 14,
+          marginBottom: 34,
+          padding: '12px 30px',
+          borderRadius: 9999,
+          background: 'rgba(255,255,255,0.12)',
+          border: '2px solid rgba(255,255,255,0.35)',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ padding: '4px 12px', borderRadius: 9999, background: 'rgba(255,255,255,0.9)', color: '#2E4057', fontSize: 22, fontWeight: 700 }}>BTC</span>
+            <span style={{ padding: '4px 12px', borderRadius: 9999, background: 'rgba(255,255,255,0.9)', color: '#2E4057', fontSize: 22, fontWeight: 700 }}>ETH</span>
+            <span style={{ padding: '4px 12px', borderRadius: 9999, background: 'rgba(255,255,255,0.9)', color: '#2E4057', fontSize: 22, fontWeight: 700 }}>USDT</span>
+          </div>
+          <div style={{ fontSize: 26, fontWeight: 700, color: 'white' }}>
+            Pay with Crypto · 300+ Coins Accepted
+          </div>
         </div>
 
         {/* شارات الثقة — 🩹 VERIFY-EMOJI: إلا 🌍🔒 خرجو مربعات، بدّل هاد البلوك باللي تحته */}
@@ -86,6 +108,9 @@ export default function OGImage() {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             🔒 Bank-Grade Secure
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            ✅ Instant Crypto Checkout
           </div>
         </div>
 

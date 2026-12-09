@@ -292,6 +292,25 @@ export default function HeroSection({ trendingProducts }: HeroSectionProps = {})
                 All Departments
               </Link>
             </div>
+
+            {/* Crypto-first (تسويق أوروبا/أمريكا 2026-12-09): شارات العملات الرقمية
+                فالهيرو — أول ما كيشوف الزائر الأجنبي هو "الدفع بالكريبتو" */}
+            <div className="gsap-hero flex items-center gap-2 flex-wrap justify-center lg:justify-start">
+              <span className="text-[10px] font-black uppercase tracking-wider text-[#5B7EA6]">
+                Pay with Crypto
+              </span>
+              {['BTC', 'ETH', 'USDT'].map((coin) => (
+                <span
+                  key={coin}
+                  className="px-2.5 py-1 rounded-full bg-white border border-[#5B7EA6]/30 text-[#2E4057] text-[10px] font-black tracking-wide shadow-sm"
+                >
+                  {coin}
+                </span>
+              ))}
+              <span className="px-2.5 py-1 rounded-full bg-maroccan-tea-50 border border-maroccan-tea-500/40 text-maroccan-tea-600 text-[10px] font-black tracking-wide">
+                300+ coins
+              </span>
+            </div>
           </div>
         </div>
 
@@ -301,7 +320,7 @@ export default function HeroSection({ trendingProducts }: HeroSectionProps = {})
             100% Buyer Protection
           </span>
           <span className="hidden sm:flex items-center gap-1.5">
-            Direct Automated Logistics
+            Crypto Payments Accepted &middot; BTC / ETH / USDT
           </span>
           <span className="flex items-center gap-1.5">
             Bank-Grade Security

@@ -194,7 +194,7 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
           <>
             <div className="flex justify-between items-center mb-6">
               <div>
-                <h2 className="text-lg font-black text-temu-black">Select Payment Gateway</h2>
+                <h2 className="text-lg font-black text-temu-black">How do you want to pay?</h2>
                 <p className="text-xs text-temu-gray-light">Instant automated fulfillment upon confirmation</p>
               </div>
               <button onClick={onClose} className="text-temu-gray-light hover:text-temu-black p-1 text-sm font-bold"><GlassIcon i="x" size="xs" /></button>
@@ -208,6 +208,40 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
               </div>
             ) : (
               <div className="space-y-3">
+                {/* Crypto-first (تسويق أوروبا/أمريكا 2026-12-09): الكريبتو هو البوابة
+                    الرئيسية — كتبان أول وحدة بتمييز بصري، والباقي تحت */}
+                {isEnabled('crypto') && (
+                  <button
+                    onClick={() => handlePayment('crypto')}
+                    disabled={loadingGateway !== null}
+                    className="relative w-full flex items-center justify-between p-4 border-2 border-maroccan-tea-500 bg-maroccan-tea-50/60 rounded-temu-sm hover:border-maroccan-tea-600 transition cursor-pointer active:scale-95 text-left shadow-sm"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-maroccan-tea-500/15 text-maroccan-tea-600 rounded-xl flex items-center justify-center font-black text-base">
+                        <GlassIcon ch="💎" size="xs" />
+                      </div>
+                      <div>
+                        <span className="font-extrabold text-temu-black text-sm block">
+                          Pay with Crypto
+                          <span className="ml-2 align-middle inline-block px-1.5 py-0.5 rounded-full bg-maroccan-tea-500 text-white text-[9px] font-black uppercase tracking-wide">Popular</span>
+                        </span>
+                        <span className="text-[11px] text-temu-gray-light block">
+                          Bitcoin &middot; Ethereum &middot; USDT <span className="font-bold text-maroccan-tea-600">&amp; 300+ coins</span>
+                        </span>
+                        <span className="text-[10px] text-maroccan-tea-600 font-bold flex items-center gap-1 mt-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-maroccan-tea-500"></span>
+                          Instant &bull; Card-free &bull; No volatility (USDT / USDC)
+                        </span>
+                      </div>
+                    </div>
+                    {loadingGateway === 'crypto' ? (
+                      <div className="w-4 h-4 border-2 border-temu-orange border-t-transparent rounded-full animate-spin"></div>
+                    ) : (
+                      <span className="text-xs text-maroccan-tea-600 font-bold">&rarr;</span>
+                    )}
+                  </button>
+                )}
+
                 {isEnabled('stripe') && (
                   <button
                     onClick={() => handlePayment('stripe')}
@@ -224,35 +258,6 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
                       </div>
                     </div>
                     {loadingGateway === 'stripe' ? <div className="w-4 h-4 border-2 border-temu-orange border-t-transparent rounded-full animate-spin"></div> : <span className="text-xs text-temu-orange font-bold">&rarr;</span>}
-                  </button>
-                )}
-
-                {isEnabled('crypto') && (
-                  <button
-                    onClick={() => handlePayment('crypto')}
-                    disabled={loadingGateway !== null}
-                    className="w-full flex items-center justify-between p-4 border-2 border-maroccan-tea-500/30 bg-maroccan-tea-50/30 rounded-temu-sm hover:border-maroccan-tea-500 transition cursor-pointer active:scale-95 text-left"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-maroccan-tea-500/15 text-maroccan-tea-600 rounded-xl flex items-center justify-center font-black text-base">
-                        <GlassIcon ch="💎" size="xs" />
-                      </div>
-                      <div>
-                        <span className="font-extrabold text-temu-black text-sm block">Crypto — Stablecoins</span>
-                        <span className="text-[11px] text-temu-gray-light block">
-                          USDT · USDC <span className="font-bold text-maroccan-tea-600">(TRC-20 / BEP-20)</span>
-                        </span>
-                        <span className="text-[10px] text-maroccan-tea-600 font-bold flex items-center gap-1 mt-0.5">
-                          <span className="w-1.5 h-1.5 rounded-full bg-maroccan-tea-500"></span>
-                          Instant • ~$0.25 fee • No volatility
-                        </span>
-                      </div>
-                    </div>
-                    {loadingGateway === 'crypto' ? (
-                      <div className="w-4 h-4 border-2 border-temu-orange border-t-transparent rounded-full animate-spin"></div>
-                    ) : (
-                      <span className="text-xs text-maroccan-tea-600 font-bold">&rarr;</span>
-                    )}
                   </button>
                 )}
 

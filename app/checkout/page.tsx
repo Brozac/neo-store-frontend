@@ -1,55 +1,121 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { createCheckoutSession } from '../../lib/checkout';
 import { useRouter } from 'next/navigation';
 import { useCart } from '../context/CartContext';
 import { getStoredUtm } from '../components/UtmTracker';
 import GlassIcon from '@/components/ui/GlassIcon';
 
+// ═══════════════════════════════════════════════════════════════════
+// Crypto-first checkout (تسويق أوروبا/أمريكا 2026-12-09):
+// الصفحة كانت قاصرة على Stripe («Proceed to Stripe Checkout») — والـ Stripe
+// مطفي حالياً → المسار كان ميت لأي زائر. دابا: كنجيبو البوابات المفعّلة
+// من /api/payment/gateways (نفس عقد PaymentModal، fail-closed) وكنعرضو
+// الكريبتو (NowPayments) كأول خيار، والكارد غير إلا كان مفعّل فعلاً.
+// ═══════════════════════════════════════════════════════════════════
+
+// 🩹 SECURITY-FIX (L1 + NP-A1): نفس الـ whitelist ديال PaymentModal — laclarc
+//    + stripe + nowpayments (invoice_url الرسمية) — بلا prefix مفتوح
+const PAYMENT_URL_RE =
+  /^https:\/\/(checkout\.stripe\.com|hooks\.stripe\.com|([\w-]+\.)?laclarc\.com|([\w-]+\.)?nowpayments\.io)(\/|$|\?|#)/i;
+
 export default function CheckoutPage() {
   const router = useRouter();
   const { cart, cartTotal, finalTotal, wheelDiscount, isMounted } = useCart();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const utmData = getStoredUtm();
+  // null = لسا كنجيبو البوابات · [] = حتى وحدة مفعّلة (fail-closed)
+  const [gateways, setGateways] = useState<string[] | null>(null);
 
-  const handleCheckout = async () => {
+  const payableTotal = finalTotal > 0 ? finalTotal : cartTotal;
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/payment/gateways');
+        const data = await res.json();
+        if (!cancelled && Array.isArray(data.enabled)) setGateways(data.enabled);
+        else if (!cancelled) setGateways([]); // 🩹 L7 fail-closed
+      } catch {
+        if (!cancelled) setGateways([]); // 🩹 L7 fail-closed — بلا بوابات وهمية
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const prepareItems = () =>
+    cart.map(item => ({
+      id: item.id,
+      title: item.displayTitle || item.title || item.name || 'Product',
+      price: Number(item.price),
+      image_url: item.displayImage || item.image_url || item.image || '',
+      quantity: item.quantity,
+      vid: item.vid || null
+    }));
+
+  // كارد (Stripe) — نفس المسار الملك الوحيد السابق
+  const handleStripeCheckout = async () => {
     if (cart.length === 0) return;
-    setLoading(true);
+    setLoading('stripe');
     setError('');
 
     try {
-      // تجهيز العناصر بدقة متوافقة مع دالة prepareSecureItems في السيرفر
-      const items = cart.map(item => ({
-        id: item.id,
-        title: item.displayTitle || item.title || item.name || 'Product',
-        price: Number(item.price),
-        image_url: item.displayImage || item.image_url || item.image || '',
-        quantity: item.quantity,
-        vid: item.vid || null
-      }));
-
       const url = await createCheckoutSession(
-        items,
+        prepareItems(),
         {
           // 🩹 SECURITY-FIX (F-H1): الجلسة عبر كوكي httpOnly — بلا توكن من localStorage
           wheelDiscount: wheelDiscount || 0,
-          utm: utmData,
+          utm: getStoredUtm(),
         }
       );
 
       if (!url) throw new Error('No checkout URL returned from payment server.');
-      // 🩹 SECURITY-FIX (L1): تحقق وجهة redirect قبل التنقل (دفاع بعمق)
-      if (!/^https:\/\/(checkout\.stripe\.com|hooks\.stripe\.com|([\w-]+\.)?laclarc\.com)/i.test(url)) {
-        throw new Error('Invalid payment redirect URL.');
-      }
+      if (!PAYMENT_URL_RE.test(url)) throw new Error('Invalid payment redirect URL.');
       window.location.href = url;
       // 🔒 no finally — success keeps button locked until redirect
     } catch (err: any) {
       console.error('Checkout Error:', err);
       setError(err.message || 'An error occurred during checkout. Please try again.');
-      setLoading(false);
+      setLoading(null);
+    }
+  };
+
+  // الكريبتو (NowPayments) — نفس عقد PaymentModal: {url, orderNumber}
+  const handleCryptoCheckout = async () => {
+    if (cart.length === 0) return;
+    setLoading('crypto');
+    setError('');
+
+    try {
+      const res = await fetch('/api/payment/crypto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include', // 🩹 F-H1: كوكي الجلسة httpOnly
+        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({
+          items: prepareItems(),
+          totalAmount: payableTotal, // استرشادي — الخادم كيحسب من جديد
+          origin: window.location.origin,
+          couponCode: null,
+          utm: getStoredUtm(),
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || 'Failed to initiate crypto payment.');
+      }
+      if (!PAYMENT_URL_RE.test(String(data.url))) {
+        throw new Error('Invalid payment redirect URL.');
+      }
+      window.location.href = data.url;
+      // 🔒 no finally — success keeps button locked until redirect
+    } catch (err: any) {
+      console.error('Crypto Checkout Error:', err);
+      setError(err.message || 'An error occurred during checkout. Please try again.');
+      setLoading(null);
     }
   };
 
@@ -79,7 +145,10 @@ export default function CheckoutPage() {
     );
   }
 
-  const payableTotal = finalTotal > 0 ? finalTotal : cartTotal;
+  const gatewaysLoaded = gateways !== null;
+  const cryptoEnabled = !!gateways?.includes('crypto');
+  const stripeEnabled = !!gateways?.includes('stripe');
+  const noGateways = gatewaysLoaded && !cryptoEnabled && !stripeEnabled;
 
   return (
     <main className="min-h-screen bg-temu-offwhite p-6 pb-32 font-sans">
@@ -160,19 +229,52 @@ export default function CheckoutPage() {
           </div>
         </div>
 
-        {/* Payment Execution */}
+        {/* Payment Execution — gateway-aware (crypto-first) */}
         <div className="bg-white p-6 rounded-temu-sm border border-temu-gray-border-light shadow-sm">
-          <button 
-            onClick={handleCheckout} 
-            disabled={loading}
-            className="w-full bg-temu-orange hover:bg-temu-orange-bright text-white font-extrabold p-4 rounded-temu-sm transition flex justify-center items-center cursor-pointer disabled:opacity-50 active:scale-95 shadow-lg gap-2 text-base"
-          >
-            {loading ? (
-              <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-            ) : (
-              `Proceed to Stripe Checkout ($${payableTotal.toFixed(2)})`
-            )}
-          </button>
+          {!gatewaysLoaded ? (
+            <div className="w-full bg-gray-50 border border-temu-gray-border-light rounded-temu-sm p-4 flex justify-center items-center">
+              <div className="w-5 h-5 border-2 border-temu-orange border-t-transparent rounded-full animate-spin"></div>
+            </div>
+          ) : noGateways ? (
+            <div className="bg-butter-up-50 text-butter-up-700 p-4 rounded-temu-sm text-xs font-bold text-center">
+              No payment method is available at the moment. Please try again later.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {cryptoEnabled && (
+                <button 
+                  onClick={handleCryptoCheckout} 
+                  disabled={loading !== null}
+                  className="w-full bg-maroccan-tea-600 hover:bg-maroccan-tea-700 text-white font-extrabold p-4 rounded-temu-sm transition flex flex-col justify-center items-center cursor-pointer disabled:opacity-50 active:scale-95 shadow-lg text-base"
+                >
+                  {loading === 'crypto' ? (
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                  ) : (
+                    <>
+                      <span>Pay with Crypto — ${payableTotal.toFixed(2)}</span>
+                      <span className="text-[11px] font-bold opacity-90 mt-0.5 normal-case">
+                        Bitcoin &middot; Ethereum &middot; USDT &amp; 300+ coins (NowPayments)
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              {stripeEnabled && (
+                <button 
+                  onClick={handleStripeCheckout} 
+                  disabled={loading !== null}
+                  className="w-full bg-temu-orange hover:bg-temu-orange-bright text-white font-extrabold p-4 rounded-temu-sm transition flex justify-center items-center cursor-pointer disabled:opacity-50 active:scale-95 shadow-lg gap-2 text-base"
+                >
+                  {loading === 'stripe' ? (
+                    <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                  ) : (
+                    `Pay with Card — $${payableTotal.toFixed(2)}`
+                  )}
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="pt-6 mt-6 border-t border-temu-gray-border-light text-center space-y-3">
             <div className="flex items-center justify-center gap-2 text-temu-green text-xs font-bold">

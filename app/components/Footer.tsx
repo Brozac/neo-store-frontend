@@ -144,16 +144,16 @@ export default function Footer() {
 
         </div>
 
-        {/* Payment Methods Trust Bar */}
+        {/* Payment Methods Trust Bar — crypto-first (تسويق أوروبا/أمريكا 2026-12-09):
+            Stripe مطفي حالياً → ما كنذكروش الكاردات باش ما نضللوش الزائر */}
         <div className="pt-8 border-t border-temu-gray-border flex flex-col sm:flex-row items-center justify-between gap-4 text-center sm:text-left">
           <p className="text-[11px] text-temu-gray-text font-medium">
-            &copy; {new Date().getFullYear()} <strong className="text-temu-black">Laclarc</strong>. All rights reserved. Powered by Stripe and NowPayments.
+            &copy; {new Date().getFullYear()} <strong className="text-temu-black">Laclarc</strong>. All rights reserved. Powered by <strong className="text-temu-black">NowPayments</strong>.
           </p>
 
           <div className="flex items-center gap-4 text-xs font-semibold text-temu-gray-text flex-wrap justify-center">
-            <span> Visa &amp; MasterCard</span>
-            <span> Apple Pay</span>
-            <span> USDT &amp; Crypto</span>
+            <span className="text-maroccan-tea-600 font-bold">Pay with Crypto &mdash; BTC &middot; ETH &middot; USDT &amp; 300+ coins</span>
+            <span>NowPayments Secure Checkout</span>
           </div>
         </div>
 

@@ -37,7 +37,7 @@ export const metadata: Metadata = {
     default: 'Laclarc | Curated Lifestyle, Electric Grooming & Trending Essentials',
     template: '%s | Laclarc',
   },
-  description: 'Discover curated trending gear, electric grooming innovations, and lifestyle essentials at Laclarc Store. Enjoy Free Worldwide Express Shipping and 100% secure checkout.',
+  description: 'Discover curated trending gear, electric grooming innovations, and lifestyle essentials at Laclarc Store. Pay with crypto (BTC, ETH, USDT & 300+ coins) and enjoy free worldwide express shipping with 100% secure checkout.',
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [
@@ -55,8 +55,8 @@ export const metadata: Metadata = {
     title: 'Laclarc',
   },
   openGraph: {
-    title: 'Laclarc | Premium Lifestyle & Electric Grooming Drops',
-    description: 'Explore the latest trending gear and lifestyle essentials with free worldwide delivery.',
+    title: 'Laclarc | Pay with Crypto — Premium Lifestyle & Grooming Drops',
+    description: 'Trending gear & lifestyle essentials with free worldwide shipping. Checkout with Bitcoin, Ethereum, USDT & 300+ coins — instant, secure, card-free.',
     url: SITE_URL,
     siteName: 'Laclarc',
     // 🆕 الصورة الديناميكية — app/opengraph-image.tsx كيرجعها تلقائياً (Next convention)
@@ -70,8 +70,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Laclarc | Premium Lifestyle Store',
-    description: 'Explore curated trending items with Free Worldwide Express Shipping.',
+    title: 'Laclarc | Pay with Crypto — Premium Lifestyle Store',
+    description: 'Curated trending items, free worldwide shipping. Pay with BTC, ETH, USDT & 300+ coins.',
     // 🆕 كيورث من opengraph-image تلقائياً — بلا تكرار
     // 📋 DOC-INHERIT — نفس المنطق: الصفحة اللي كتحدد twitter خاصها تحدد الحقول ديالها
     // (اختياري: site: '@handle' — إلا عندك حساب رسمي — README #5)
