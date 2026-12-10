@@ -51,6 +51,7 @@ export async function POST(request: Request) {
     const {
       customerName, customerPhone, customerEmail,
       customerAddress, customerCity, customerState, customerZip,
+      customerCountry,
     } = body as Record<string, string>;
     const utm = extractUtm(body);
     const user = await pbRequireUser(request);
@@ -81,7 +82,12 @@ export async function POST(request: Request) {
           state: String(customerState || '').trim().slice(0, 100),
           postal_code: String(customerZip || '').trim().slice(0, 20),
           country:
-            (customerState && /alger|dz/i.test(customerState) ? 'DZ' : '').trim() || 'ZZ',
+            // crypto-v2: البلد ISO2 من الفورم هو المرجع (validated) — heuristic DZ
+            // كيبقى احتياط للعملاء القدام. ZZ = غير معروف (Address Guard كيكفل).
+            (/^[A-Za-z]{2}$/.test(String(customerCountry || ''))
+              ? String(customerCountry).trim().toUpperCase().replace('UK', 'GB')
+              : (customerState && /alger|dz/i.test(customerState) ? 'DZ' : '')
+            ).slice(0, 2) || 'ZZ',
         })
       : 'Pending';
 
