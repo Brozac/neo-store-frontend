@@ -24,6 +24,7 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
   const [error, setError] = useState('');
 
   const [manualPayment, setManualPayment] = useState(false);
+  const [cryptoForm, setCryptoForm] = useState(false);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptUploaded, setReceiptUploaded] = useState(false);
 
@@ -34,6 +35,8 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
   const [customerCity, setCustomerCity] = useState('');
   const [customerState, setCustomerState] = useState('');
   const [customerZip, setCustomerZip] = useState('');
+  const [customerCountry, setCustomerCountry] = useState('');
+  const [countries, setCountries] = useState<{ code: string; name: string }[]>([]);
   const [copied, setCopied] = useState(false);
 
   const [enabledGateways, setEnabledGateways] = useState<string[]>(ALL_GATEWAYS);
@@ -132,6 +135,72 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
     }
   };
 
+  // ✋ audit 2026-12-11 — الكريبتو عبر الفورم (v2): الطلب كان كيتصنع بلا أي
+  //    معلومات زبون → 'Pending Crypto' بلا عنوان → كاع الطلبات كيتوقفو فـ manual
+  //    بعد الدفع. دابا الفورم كيجمع (اسم/هاتف/إيميل/عنوان/بلد ISO) قبل الفاتورة
+  //    → الحجز آلي كامل عند التأكيد — زيرو تدخل يدوي.
+  const openCryptoForm = async () => {
+    setCryptoForm(true);
+    setError('');
+    if (countries.length === 0) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/payment/crypto/countries`);
+        const data = await res.json();
+        if (Array.isArray(data.countries)) setCountries(data.countries);
+      } catch { /* الفورم يشتغل — الباكند كيصحح البلد */ }
+    }
+  };
+
+  const handleCryptoSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customerCountry) {
+      setError('Please select your country.');
+      return;
+    }
+    setLoadingGateway('crypto');
+    setError('');
+
+    try {
+      const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const headers: HeadersInit = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const utmData = getStoredUtm();
+
+      const res = await fetch(`${API_BASE_URL}/api/payment/crypto`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          items: cartItems,
+          totalAmount: effectiveTotal,
+          origin: window.location.origin,
+          couponCode: couponCode || null,
+          utm: utmData,
+          customerName: customerName.trim(),
+          customerPhone: customerPhone.trim(),
+          customerEmail: customerEmail.trim(),
+          customerAddress: customerAddress.trim(),
+          customerCity: customerCity.trim(),
+          customerState: customerState.trim(),
+          customerZip: customerZip.trim(),
+          customerCountry: customerCountry,
+        })
+      });
+      const data = await res.json();
+
+      if (data.url) {
+        if (data.orderNumber) sessionStorage.setItem('last_order_number', data.orderNumber);
+        window.location.href = data.url;
+      } else {
+        setError(data.error || 'Failed to initiate crypto payment.');
+        setLoadingGateway(null);
+      }
+    } catch {
+      setError('Server connection error. Please try again.');
+      setLoadingGateway(null);
+    }
+  };
+
   const handleBaridiMobSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -190,7 +259,7 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
     <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={onClose}>
       <div className="bg-white rounded-temu-sm max-w-md w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto scrollbar-hide" onClick={(e) => e.stopPropagation()}>
 
-        {!manualPayment ? (
+        {!manualPayment && !cryptoForm ? (
           <>
             <div className="flex justify-between items-center mb-6">
               <div>
@@ -261,6 +330,38 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
                   </button>
                 )}
 
+<<<<<<< Updated upstream
+=======
+                {isEnabled('crypto') && (
+                  <button
+                    onClick={openCryptoForm}
+                    disabled={loadingGateway !== null}
+                    className="w-full flex items-center justify-between p-4 border-2 border-maroccan-tea-500/30 bg-maroccan-tea-50/30 rounded-temu-sm hover:border-maroccan-tea-500 transition cursor-pointer active:scale-95 text-left"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-maroccan-tea-500/15 text-maroccan-tea-600 rounded-xl flex items-center justify-center font-black text-base">
+                        <GlassIcon ch="💎" size="xs" />
+                      </div>
+                      <div>
+                        <span className="font-extrabold text-temu-black text-sm block">Crypto — Stablecoins</span>
+                        <span className="text-[11px] text-temu-gray-light block">
+                          USDT · USDC <span className="font-bold text-maroccan-tea-600">(TRC-20 / BEP-20)</span>
+                        </span>
+                        <span className="text-[10px] text-maroccan-tea-600 font-bold flex items-center gap-1 mt-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-maroccan-tea-500"></span>
+                          Instant • ~$0.25 fee • No volatility
+                        </span>
+                      </div>
+                    </div>
+                    {loadingGateway === 'crypto' ? (
+                      <div className="w-4 h-4 border-2 border-temu-orange border-t-transparent rounded-full animate-spin"></div>
+                    ) : (
+                      <span className="text-xs text-maroccan-tea-600 font-bold">&rarr;</span>
+                    )}
+                  </button>
+                )}
+
+>>>>>>> Stashed changes
                 {isEnabled('baridimob') && (
                   <button
                     onClick={() => setManualPayment(true)}
@@ -282,6 +383,118 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
               </div>
             )}
           </>
+        ) : cryptoForm ? (
+          <form onSubmit={handleCryptoSubmit} className="space-y-3">
+            <button
+              type="button"
+              onClick={() => { setCryptoForm(false); setError(''); }}
+              className="text-maroccan-tea-600 font-bold text-xs mb-1 flex items-center gap-1 cursor-pointer active:scale-95 transition"
+            >
+              &larr; Back to Payment Gateways
+            </button>
+            <div className="flex items-center gap-2 mb-2">
+              <span className="text-2xl">💎</span>
+              <div>
+                <h2 className="text-lg font-black text-temu-black">Pay with Crypto</h2>
+                <p className="text-[11px] text-temu-gray-light">Shipping details — we deliver worldwide</p>
+              </div>
+            </div>
+
+            <input
+              type="text"
+              placeholder="Full name *"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              required
+              className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="tel"
+                placeholder="Phone (with country code) *"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+              />
+              <input
+                type="email"
+                placeholder="Email for tracking *"
+                value={customerEmail}
+                onChange={(e) => setCustomerEmail(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+              />
+            </div>
+
+            <input
+              type="text"
+              placeholder="Street address, apartment number *"
+              value={customerAddress}
+              onChange={(e) => setCustomerAddress(e.target.value)}
+              required
+              className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="City *"
+                value={customerCity}
+                onChange={(e) => setCustomerCity(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+              />
+              <input
+                type="text"
+                placeholder="State / Province"
+                value={customerState}
+                onChange={(e) => setCustomerState(e.target.value)}
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={customerCountry}
+                onChange={(e) => setCustomerCountry(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-3 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+              >
+                <option value="">Country *</option>
+                {countries.map((c) => (
+                  <option key={c.code} value={c.code}>{c.name}</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                placeholder="ZIP / Postal code"
+                value={customerZip}
+                onChange={(e) => setCustomerZip(e.target.value)}
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
+              />
+            </div>
+
+            <div className="bg-maroccan-tea-50/50 p-3 rounded-temu-sm border border-maroccan-tea-500/30">
+              <p className="text-[11px] text-temu-gray-text leading-relaxed">
+                <strong className="text-temu-black">USDT · USDC</strong> (TRC-20 / BEP-20) — you will be redirected to the secure crypto checkout to pay{' '}
+                <strong className="text-maroccan-tea-600 font-black">${effectiveTotal.toFixed(2)}</strong>. Your order ships as soon as the payment confirms.
+              </p>
+            </div>
+
+            {error && <div className="bg-red-50 text-temu-error p-2.5 rounded text-xs font-bold text-center">{error}</div>}
+
+            <button
+              type="submit"
+              disabled={loadingGateway !== null || countries.length === 0}
+              className="w-full bg-maroccan-tea-600 hover:bg-maroccan-tea-700 text-white font-extrabold p-3.5 rounded-temu-sm transition flex justify-center items-center cursor-pointer disabled:opacity-50 active:scale-95 shadow-md text-sm gap-2"
+            >
+              {loadingGateway === 'crypto' ? (
+                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+              ) : `Continue to Crypto Payment — $${effectiveTotal.toFixed(2)}`}
+            </button>
+          </form>
         ) : (
           <div>
             <button
