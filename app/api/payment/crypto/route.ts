@@ -1,9 +1,12 @@
 // POST /api/payment/crypto — Phase F (مرآة الأصلي v2.1): فاتورة NowPayments
 // 503 gate بلا مفتاح · secureItems + coupon عبر pb-secure-checkout · الطلب 'pending'/'Crypto'
 // العنوان من الـ form (v2) ولا 'Pending' (Address Guard كيكفل ما بعد الدفع)
+// geo-rules guard (zip/state إجباريين حسب البلد — نفس قواعد الفورم، فشل مبكر قبل الفاتورة)
 // الرد: {url: invoice_url, orderNumber} — نفس العقد
 import { NextResponse } from 'next/server';
 import { getD1 } from '@/lib/d1';
+import { isZipRequired, isStateRequired, ZIP_PATTERN } from '@/lib/geo-rules';
+import { geoIsSupported } from '@/lib/cf-cj';
 import { d1PrepareSecureItems, d1ApplyCouponToTotal, d1ReleaseCoupon } from '@/lib/d1-checkout';
 import { d1Run, d1First } from '@/lib/admin-d1';
 import { assignOrderNumber } from '@/lib/order-number';
@@ -60,6 +63,39 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid email address.' }, { status: 400 });
     }
     const hasCustomerDetails = Boolean(customerEmail && customerAddress);
+
+    // 🔒 CJ address rules (geo-rules) — الجارد ديال الـ API: نفس قواعد الفورم.
+    //    الفشل مبكر هنا = بلا حرق كوبون وبلا فاتورة NP، ماشي طلب كيوقف فالمانوال
+    //    بعد الدفع (CJ createOrderV2: name/city/province required — zip ضروري عند آخر ميل).
+    //    التوافق: العملاء القدام (v1 بلا customerCountry) ما كيتسروش — Address Guard.
+    const countryIso = /^[A-Za-z]{2}$/.test(String(customerCountry || ''))
+      ? String(customerCountry).trim().toUpperCase().replace('UK', 'GB')
+      : '';
+    if (hasCustomerDetails && countryIso) {
+      if (!geoIsSupported(countryIso)) {
+        return NextResponse.json({ error: "We don't ship to this country yet. Please pick a country from the list." }, { status: 400 });
+      }
+      if (!String(customerName || '').trim()) {
+        return NextResponse.json({ error: 'Please enter the recipient full name.' }, { status: 400 });
+      }
+      if (!String(customerCity || '').trim()) {
+        return NextResponse.json({ error: 'City is required for shipping.' }, { status: 400 });
+      }
+      if (isStateRequired(countryIso) && !String(customerState || '').trim()) {
+        return NextResponse.json({ error: 'State / Province is required for shipping to your country.' }, { status: 400 });
+      }
+      if (isZipRequired(countryIso) && !String(customerZip || '').trim()) {
+        return NextResponse.json({ error: 'ZIP / Postal code is required for shipping to your country.' }, { status: 400 });
+      }
+    }
+    const zipClean = String(customerZip || '').trim();
+    if (zipClean && !ZIP_PATTERN.test(zipClean)) {
+      return NextResponse.json({ error: 'Please enter a valid ZIP / postal code.' }, { status: 400 });
+    }
+    const phoneDigits = String(customerPhone || '').replace(/\D/g, '');
+    if (customerPhone && phoneDigits.length < 7) {
+      return NextResponse.json({ error: 'Please enter a valid phone number (with country code).' }, { status: 400 });
+    }
 
     const db = await getD1();
     if (!db) return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });

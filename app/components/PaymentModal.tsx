@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from '../context/CartContext';
 import { getStoredUtm } from './UtmTracker'; // ✨ استيراد دالة التتبع
 import GlassIcon from '@/components/ui/GlassIcon';
+import { isZipRequired, isStateRequired, ZIP_PATTERN } from '@/lib/geo-rules'; // CJ-aligned: zip/state إجباريين حسب البلد
 
 interface PaymentModalProps {
   isOpen: boolean;
@@ -155,6 +156,25 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
     e.preventDefault();
     if (!customerCountry) {
       setError('Please select your country.');
+      return;
+    }
+    // CJ-aligned — zip/state إجباريين حسب البلد (geo-rules) + تحقق خفيف قبل الفاتورة:
+    // الفشل هنا = رسالة واضحة للزبون، ماشي طلب ميت فالمانوال بعد ما يخرج الفلوس.
+    const countryName = countries.find((c) => c.code === customerCountry)?.name || 'your country';
+    if (isStateRequired(customerCountry) && !customerState.trim()) {
+      setError(`State / Province is required for shipping to ${countryName}.`);
+      return;
+    }
+    if (isZipRequired(customerCountry) && !customerZip.trim()) {
+      setError(`ZIP / Postal code is required for shipping to ${countryName}.`);
+      return;
+    }
+    if (customerZip.trim() && !ZIP_PATTERN.test(customerZip.trim())) {
+      setError('Please enter a valid ZIP / postal code (letters, numbers, spaces or hyphens).');
+      return;
+    }
+    if (customerPhone.replace(/\D/g, '').length < 7) {
+      setError('Please enter a valid phone number (with country code).');
       return;
     }
     setLoadingGateway('crypto');
@@ -416,9 +436,11 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
               />
               <input
                 type="text"
-                placeholder="State / Province"
+                placeholder={isStateRequired(customerCountry) ? 'State / Province *' : 'State / Province (optional)'}
                 value={customerState}
                 onChange={(e) => setCustomerState(e.target.value)}
+                required={isStateRequired(customerCountry)}
+                maxLength={100}
                 className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
               />
             </div>
@@ -437,9 +459,11 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
               </select>
               <input
                 type="text"
-                placeholder="ZIP / Postal code"
+                placeholder={isZipRequired(customerCountry) ? 'ZIP / Postal code *' : 'ZIP / Postal code (optional)'}
                 value={customerZip}
                 onChange={(e) => setCustomerZip(e.target.value)}
+                required={isZipRequired(customerCountry)}
+                maxLength={16}
                 className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-maroccan-tea-500"
               />
             </div>
