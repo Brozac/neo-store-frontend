@@ -41,6 +41,10 @@ jobs:
           # (laclarc-api META_CAPI_PIXEL_ID) باش Purchases والزيارات يتجمعو فنفس الـ pixel.
           # NEXT_PUBLIC_* كتبنى فالـ JS وقت البناء — runtime binding ما كافيش.
           NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}
+          # Meta Test Events (وضع الاختبار) — كيتفعل غير بـ ?meta_test=1 فالمتصفح
+          # (layout.tsx). بلا هاد الـ gate الزوار الحقيقيين الأحداث ديالهم كتمشي
+          # للتقارير الحقيقية عادي — الاختبار ما كيلوثش الإنتاج أبداً.
+          NEXT_PUBLIC_META_TEST_EVENT_CODE: ${{ vars.NEXT_PUBLIC_META_TEST_EVENT_CODE }}
         run: npm run cf:build
 
       - name: Deploy to Cloudflare Workers

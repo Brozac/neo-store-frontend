@@ -98,6 +98,17 @@ export default async function RootLayout({
   // /api/visibility-revalidate. فشل؟ → fail-open (كلشي ظاهر).
   const visibility = await getServerVisibility();
 
+  // 🆕 2026-12-09 — وضع الاختبار ديال Meta Test Events — عمرو ما كيخدم فالإنتاج:
+  //   كيتفعل غير بـ ?meta_test=1 فالـ URL ديال المتصفح. القيمة كتجي من GitHub
+  //   variable NEXT_PUBLIC_META_TEST_EVENT_CODE (خطوة البناء فـ deploy.yml).
+  //   بلا قيمة فالبناء = السطر ما كيتولدش أصلاً. الـ gate هو اللي كيحمي:
+  //   الزوار الحقيقيين (بلا ?meta_test=1) الأحداث ديالهم كتمشي للتقارير الحقيقية عادي.
+  const metaTestCode = String(process.env.NEXT_PUBLIC_META_TEST_EVENT_CODE || '')
+    .replace(/[^0-9a-zA-Z]/g, '');
+  const metaTestLine = metaTestCode
+    ? `if (/meta_test=1/.test(location.search)) fbq('init', '${String(process.env.NEXT_PUBLIC_META_PIXEL_ID).replace(/[^\d]/g, '')}', {}, {testEventCode: '${metaTestCode}'});`
+    : '';
+
   return (
     <html lang="en" className={`scroll-smooth ${marcellus.variable}`}>
       <body className="bg-temu-offwhite font-sans antialiased text-gray-900" suppressHydrationWarning>
@@ -132,6 +143,7 @@ export default async function RootLayout({
               s.parentNode.insertBefore(t,s)}(window, document,'script',
               'https://connect.facebook.net/en_US/fbevents.js');
               fbq('init', '${String(process.env.NEXT_PUBLIC_META_PIXEL_ID).replace(/[^\d]/g, '')}');
+              ${metaTestLine}
               fbq('track', 'PageView');
             `}
           </Script>
