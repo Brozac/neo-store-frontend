@@ -16,7 +16,13 @@
 //   • try/catch منفصلين: WebAuthn exceptions ضد فشل السيرفر
 // ============================================================
 
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'https://rpc.laclarc.com';
+// 🩹 F#107: passkey routes عايشين SAME-ORIGIN فالfrontend نفسو (Phase C port من nsb
+// — app/api/auth/passkey/*) + كوكي session_token httpOnly محطوط على laclarc.com.
+// rpc.laclarc.com (باك Rust) ما عندو حتى /api/auth/passkey/* → كيرجع 404 {"error":"Not found"}
+// (بلاغ حي: دياولوگ "Notice — Not found" فوق "Sign In with a Passkey").
+// NEXT_PUBLIC_API_URL ماشي محطوط فالـ CI variables → كان fallback قديم ديال عهد Render
+// كان كيصيفط المتصفح لعند rpc → الفلو كامل مكسور. '' = URL نسبي = same-origin دائماً.
+export const API_BASE_URL = '';
 
 export interface PasskeyCredInfo {
   id: string;
