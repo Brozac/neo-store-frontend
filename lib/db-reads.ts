@@ -32,6 +32,7 @@ export {
   d1CatalogSearch as dbCatalogSearch,
   d1CatalogFull as dbCatalogFull,
   d1Deals as dbDeals,
+  d1Reels as dbReels,
   d1ProductsByIds as dbProductsByIds,
   d1CategoriesTree as dbCategoriesTree,
   d1Search as dbSearch,

@@ -468,7 +468,8 @@ function HomeContent() {
         {/* 4. Shoppable Reels — مزدوج: كونفيگ الظهور + مفتاح الباك show_reels */}
         {sec?.reels !== false && showReels && activeCategory === 'All' && searchQuery === '' && !hasActiveFilters && (
           <div className="mb-8 mt-6">
-            <ShoppableReels products={products} />
+            {/* REELS-V1 — كيتغذى من /api/reels (كل المنتجات اللي عندهم فيديو) */}
+            <ShoppableReels />
           </div>
         )}
 

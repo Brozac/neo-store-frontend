@@ -256,6 +256,38 @@ export async function d1ProductsLimit(limit: number): Promise<Row[] | undefined>
   }
 }
 
+// ═══ REELS-V1 (2026-12-14) — Watch & Shop Reels ═══
+// كل المنتجات اللي عندهم فيديو (in-stock) — الترتيب: الأكثر مبيعاً أولاً.
+// سابقاً: القسم كان كياخد غير أول 8 من feed الهوم (أغلبهم بلا فيديو → خاوي).
+// صفحات 120/نداء · الـ client كيطلب الصفحات اللي موراها (sentinel) — الكاتالوگ
+// كيقدر يكبر (backfill CJ) بلا ما نتكسر. الكاش على الحافة 30د — السكان بلاش.
+const REELS_PER_PAGE = 120;
+const REELS_MAX_PAGES = 100; // سقف أمان — 12k فيديو
+
+export async function d1Reels(page: number): Promise<Row | undefined> {
+  const db = await getD1();
+  if (!db) return undefined;
+  try {
+    const p = Math.min(Math.max(1, Math.floor(page) || 1), REELS_MAX_PAGES);
+    const offset = (p - 1) * REELS_PER_PAGE;
+    const where = 'stock_status = 1 AND video_url IS NOT NULL AND video_url != \'\'';
+    const items = await d1All(
+      db,
+      `SELECT id, title, price, original_price, image_url, category, video_url
+       FROM products WHERE ${where}
+       ORDER BY sales_count DESC, id DESC LIMIT ? OFFSET ?`,
+      [REELS_PER_PAGE, offset],
+    );
+    const cnt = await d1All(db, `SELECT COUNT(*) AS n FROM products WHERE ${where}`);
+    const total = Number((cnt[0] as { n?: unknown } | undefined)?.n ?? items.length);
+    return { items, total, hasMore: offset + items.length < total };
+  } catch (e) {
+    console.warn('[d1-catalog] d1Reels failed — legacy fallback:',
+      e instanceof Error ? e.message : e);
+    return undefined;
+  }
+}
+
 /** مرآة dbSettings — store_settings من D1 (الجدول كيتعمر بpush-categories-settings.mjs). */
 export async function d1Settings(): Promise<Row | undefined> {
   const db = await getD1();
