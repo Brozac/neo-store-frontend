@@ -297,6 +297,10 @@ export interface BrowseParams {
   minPrice: number;
   maxPrice: number;
   orderBy: number; // listV2: 0 best match · 1 listing count · 2 sell price · 3 create · 4 inventory
+  /** 🆕 2026-12-14 — listV2 productFlag (official CJ docs): 0 trending · 1 new ·
+   *  2 video · 3 slow-moving. Omit for the legacy unfiltered browse. Live-tested
+   *  2026-12-14 (code 200, 6000 records) — trending radar backbone. */
+  flag?: number;
 }
 
 export interface BrowseItem {
@@ -326,8 +330,10 @@ export async function fetchCjBrowse(prm: BrowseParams): Promise<{
     size: prm.size,
     orderBy: prm.orderBy,
     sort: 'desc',
-    lv3categoryList: prm.cats.join(','),
   };
+  // Trending radar: no category filter → global feed (lv3categoryList omitted).
+  if (prm.cats.length) query.lv3categoryList = prm.cats.join(',');
+  if (prm.flag !== undefined) query.productFlag = prm.flag;
   if (prm.verified) query.verifiedWarehouse = 1;
   if (prm.minStock > 0) query.startWarehouseInventory = prm.minStock;
   if (prm.minPrice > 0) query.startSellPrice = prm.minPrice;

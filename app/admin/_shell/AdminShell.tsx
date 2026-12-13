@@ -61,6 +61,7 @@ const NAV: NavGroup[] = [
     en: 'CATALOG',
     items: [
       { id: 'manage', href: '/admin/manage', label: 'Products', icon: '🛍️' },
+      { id: 'trending', href: '/admin/trending', label: 'CJ Trending Radar', icon: '🔥' },
       { id: 'import', href: '/admin/import', label: 'Import Products', icon: '📥' },
       { id: 'payment-settings', href: '/admin/payment-settings', label: 'Payment Gateways', icon: '💳' },
     ],
