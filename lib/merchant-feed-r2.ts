@@ -34,6 +34,15 @@
 //      8388608 بالضبط + SHA-256 تاع إعادة التجميع مطابق للستريم الأصلي + حالات
 //      حدية (exact-8MiB، tiny، micro-chunks).
 // ═══════════════════════════════════════════════════════════════════════
+// ─── CURRENCY-UNIT FIX (2026-12-13 — الجذر الحقيقي ديال Google 0 approved /
+// 107K limited): أثمنة الـ DB هي USD (بروف حي: site $9.99 لـ id 97030 = نفس
+// الثمن فالـ FB ads)، والكود القديم كان كيعتبرها DZD وكيقسم على سعر الصرف
+// → 91% ديال الأثمنة فالـ feed كانت < $1 (49,643 من 54,578) → تناقض قاتل
+// مع صفحات الهبوط → Google كيحدد كلشي. الإصلاح: الـ USD feed مباشر بلا
+// أي تحويل، والـ DZD feed = USD × rate (الضرب المعكوس) — نفس منطق
+// PaymentModal (totalAmountDZD = total × EXCHANGE_RATE). زيادة فلاتر جودة:
+// استبعاد shipping_blocked، سقف الأثمنة الشاذة (0.5–2000)، تنظيف HTML من
+// الوصف، + g:identifier_exists=no للمنتجات غير الموسومة (CJ generic).
 import { openRoSql, openRwSql, logSystemEvent, type CronSql } from './cron-db';
 import { getUsdPerDzdRate } from './fx';
 import type { KvLike } from './kv-store';
@@ -76,20 +85,27 @@ function sqlEsc(colExpr: string): string {
   return `replace(replace(replace(${colExpr}, '&', '&amp;'), '<', '&lt;'), '>', '&gt;')`;
 }
 
-// ─── الصفحة الواحدة — كل توليد XML (DZD) في Postgres؛ USD كيتحوّل فالـ worker ───
+// ─── الصفحة الواحدة — كل توليد XML (USD) في Postgres؛ DZD كيتحوّل فالـ worker ───
 // 🐛 FIX: continuation key هو MIN(id) تاع الصفحة (next_id) — ماشي MAX!
 //   ORDER BY id DESC LIMIT 5000 → آخر صف فالصفحة هو الأصغر → id < MIN كيعطي
 //   الصفحة الجاية بلا أي overlap (advance ≈ 5000 id/صفحة → 11 صفحات لـ 54k منتج).
 function pageSql(): string {
+  // تنظيف الوصف: نحيّد وسوم HTML (كيولّيو "&lt;p&gt;" نصية فالـ feed) ونجمع المسافات
+  // — Google كيبغي نص عاري. الفلاتر: stock + ماشي shipping_blocked + ثمن سليم.
+  const descSql =
+    "left(regexp_replace(regexp_replace(COALESCE(NULLIF(description, ''), title), '<[^>]*>', ' ', 'gi'), '\\s+', ' ', 'g'), 5000)";
   const sql = `
     WITH page AS (
       SELECT id, title,
-             COALESCE(NULLIF(description, ''), title) AS description,
+             ${descSql} AS description,
              price,
              COALESCE(NULLIF(image_url, ''), images[1], '${SITE}/placeholder.jpg') AS image_link,
              COALESCE(NULLIF(category, ''), 'other') AS category
       FROM products
-      WHERE stock_status = true AND ($1::bigint IS NULL OR id < $1::bigint)
+      WHERE stock_status = true
+        AND (shipping_blocked IS NOT TRUE)
+        AND price BETWEEN 0.5 AND 2000
+        AND ($1::bigint IS NULL OR id < $1::bigint)
       ORDER BY id DESC
       LIMIT ${PAGE}
     )
@@ -101,9 +117,10 @@ function pageSql(): string {
         '<description>' || ${sqlEsc('description')} || '</description>' ||
         '<link>' || '${SITE}/products/' || id || '</link>' ||
         '<g:image_link>' || ${sqlEsc('image_link')} || '</g:image_link>' ||
-        '<g:price>' || round(price, 2)::text || ' DZD' || '</g:price>' ||
+        '<g:price>' || round(price, 2)::text || ' USD' || '</g:price>' ||
         '<g:condition>new</g:condition>' ||
         '<g:availability>in stock</g:availability>' ||
+        '<g:identifier_exists>no</g:identifier_exists>' ||
         '<g:product_type>' || ${sqlEsc('category')} || '</g:product_type>' ||
         '<g:item_group_id>' || id || '</g:item_group_id>' ||
         '</item>'
@@ -112,21 +129,21 @@ function pageSql(): string {
   return sql;
 }
 
-// ─── التحويل DZD → USD داخل الـ worker ───
+// ─── التحويل USD → DZD داخل الـ worker (الضرب المعكوس — علاش: DB = USD) ───
 // آمن: '<' فالأوصاف/العناوين/الفئات مفرّغ فـ SQL (sqlEsc) → <g:price> كيبان
-// غير فسطر الثمن. نفس rounding تاع round(price/rate, 2).
-function usdItemsFromDzd(dzdXml: string, rate: number): string {
-  return dzdXml.replace(/<g:price>(\d+(?:\.\d+)?) DZD<\/g:price>/g, (_m, p: string) => {
-    const usd = Math.round((parseFloat(p) / rate) * 100) / 100;
-    return `<g:price>${usd.toFixed(2)} USD</g:price>`;
+// غير فسطر الثمن. نفس rounding تاع round(price*rate, 2).
+function dzdItemsFromUsd(usdXml: string, rate: number): string {
+  return usdXml.replace(/<g:price>(\d+(?:\.\d+)?) USD<\/g:price>/g, (_m, p: string) => {
+    const dzd = Math.round((parseFloat(p) * rate) * 100) / 100;
+    return `<g:price>${dzd.toFixed(2)} DZD</g:price>`;
   });
 }
 
 function buildHeader(currency: 'DZD' | 'USD'): string {
   const currencyNote =
     currency === 'DZD'
-      ? 'Prices in Algerian Dinar (DZD)'
-      : 'Prices converted from DZD to USD with live exchange rate';
+      ? 'Prices converted from USD to DZD with live exchange rate'
+      : 'Prices in US Dollar (USD)';
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0">',
@@ -256,10 +273,6 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
     console.warn('[feed] MEDIA_BUCKET missing');
     return failBoth('no_bucket');
   }
-  if (!rate) {
-    console.warn('[feed] USD feed skipped — no exchange rate');
-    usd.skipped = 'no_rate';
-  }
 
   // 🩹 المسار المباشر (RW) أولاً — مثبت سريع فنفس كونتكس cron — Hyperdrive fallback
   const sql: CronSql | null = (await openRwSql(env)) || (await openRoSql(env));
@@ -268,10 +281,10 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
     return failBoth('no_db');
   }
 
-  let mpDzd: R2MultipartUploadLike | null = null;
   let mpUsd: R2MultipartUploadLike | null = null;
-  let stDzd: UploadState = newUploadState();
-  let stUsd: UploadState | null = null;
+  let mpDzd: R2MultipartUploadLike | null = null;
+  let stUsd: UploadState = newUploadState();
+  let stDzd: UploadState | null = null;
   let pages = 0;
   let buildError: string | null = null;
 
@@ -283,19 +296,23 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
       cacheControl: 'public, max-age=21600',
     };
 
-    mpDzd = await bucket.createMultipartUpload(FEED_DZD_KEY, {
+    mpUsd = await bucket.createMultipartUpload(FEED_USD_KEY, {
       httpMetadata,
-      customMetadata: { generated_at: nowIso, currency: 'DZD', source: 'laclarc-worker-cron' },
+      customMetadata: { generated_at: nowIso, currency: 'USD', source: 'laclarc-worker-cron' },
     });
-    await pushChunk(mpDzd, stDzd, buildHeader('DZD'));
+    await pushChunk(mpUsd, stUsd, buildHeader('USD'));
 
     if (rate) {
-      mpUsd = await bucket.createMultipartUpload(FEED_USD_KEY, {
+      // DZD = USD × dzdPerUsd — إلا ما كايناش rate، الـ DZD feed كيتخطى (الـ USD هو الأساسي)
+      mpDzd = await bucket.createMultipartUpload(FEED_DZD_KEY, {
         httpMetadata,
-        customMetadata: { generated_at: nowIso, currency: 'USD', source: 'laclarc-worker-cron' },
+        customMetadata: { generated_at: nowIso, currency: 'DZD', source: 'laclarc-worker-cron' },
       });
-      stUsd = newUploadState();
-      await pushChunk(mpUsd, stUsd, buildHeader('USD'));
+      stDzd = newUploadState();
+      await pushChunk(mpDzd, stDzd, buildHeader('DZD'));
+    } else {
+      console.warn('[feed] DZD feed skipped — no exchange rate');
+      dzd.skipped = 'no_rate';
     }
 
     let lastId = Number.MAX_SAFE_INTEGER;
@@ -312,17 +329,17 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
       const row = rows[0];
       if (!row || !row.items_xml || Number(row.n) === 0) break;
       const xml = String(row.items_xml);
-      await pushChunk(mpDzd, stDzd, xml);
-      await pushChunk(mpDzd, stDzd, '\n');
-      dzd.items += Number(row.n);
-      if (mpUsd && stUsd && rate) {
-        await pushChunk(mpUsd, stUsd, usdItemsFromDzd(xml, rate));
-        await pushChunk(mpUsd, stUsd, '\n');
-        usd.items += Number(row.n);
+      await pushChunk(mpUsd, stUsd, xml);
+      await pushChunk(mpUsd, stUsd, '\n');
+      usd.items += Number(row.n);
+      if (mpDzd && stDzd && rate) {
+        await pushChunk(mpDzd, stDzd, dzdItemsFromUsd(xml, rate));
+        await pushChunk(mpDzd, stDzd, '\n');
+        dzd.items += Number(row.n);
       }
       pages++;
       console.log(
-        `[feed] page ${pages} rows=${Number(row.n)} q_ms=${qMs} dzd_bytes=${stDzd.bytes} usd_bytes=${stUsd ? stUsd.bytes : 0} elapsed_ms=${Date.now() - t0}`,
+        `[feed] page ${pages} rows=${Number(row.n)} q_ms=${qMs} dzd_bytes=${stDzd ? stDzd.bytes : 0} usd_bytes=${stUsd ? stUsd.bytes : 0} elapsed_ms=${Date.now() - t0}`,
       );
       // 🐛 FIX: continuation = MIN(id) تاع الصفحة (next_id) — id < MIN كيضمن صفر overlap
       const nextId = Number(row.next_id);
@@ -335,20 +352,20 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
       lastId = nextId;
     }
 
-    await pushChunk(mpDzd, stDzd, FOOTER);
-    await flushTail(mpDzd, stDzd);
-    await mpDzd.complete(stDzd.parts);
-    dzd.ok = true;
-    dzd.bytes = stDzd.bytes;
-    console.log(`[feed] DZD done — items=${dzd.items} bytes=${dzd.bytes} parts=${stDzd.parts.length}`);
+    await pushChunk(mpUsd, stUsd, FOOTER);
+    await flushTail(mpUsd, stUsd);
+    await mpUsd.complete(stUsd.parts);
+    usd.ok = true;
+    usd.bytes = stUsd.bytes;
+    console.log(`[feed] USD done — items=${usd.items} bytes=${usd.bytes} parts=${stUsd.parts.length}`);
 
-    if (mpUsd && stUsd) {
-      await pushChunk(mpUsd, stUsd, FOOTER);
-      await flushTail(mpUsd, stUsd);
-      await mpUsd.complete(stUsd.parts);
-      usd.ok = true;
-      usd.bytes = stUsd.bytes;
-      console.log(`[feed] USD done — items=${usd.items} bytes=${usd.bytes} parts=${stUsd.parts.length}`);
+    if (mpDzd && stDzd) {
+      await pushChunk(mpDzd, stDzd, FOOTER);
+      await flushTail(mpDzd, stDzd);
+      await mpDzd.complete(stDzd.parts);
+      dzd.ok = true;
+      dzd.bytes = stDzd.bytes;
+      console.log(`[feed] DZD done — items=${dzd.items} bytes=${dzd.bytes} parts=${stDzd.parts.length}`);
     }
   } catch (e) {
     buildError = e instanceof Error ? e.message : String(e);
@@ -368,7 +385,7 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
         { error: buildError.slice(0, 300), pages, dzd_items: dzd.items, usd_items: usd.items, ms: Date.now() - t0 },
         'error',
       );
-    } else if (dzd.ok || usd.ok) {
+    } else if (usd.ok || dzd.ok) {
       await logSystemEvent(
         sql,
         'FEEDS_DONE',
@@ -397,7 +414,7 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
   const totalMs = Date.now() - t0;
   dzd.ms = totalMs;
   usd.ms = totalMs;
-  const result: FeedsResult = { ok: dzd.ok, dzd, usd, rate, totalMs };
+  const result: FeedsResult = { ok: usd.ok, dzd, usd, rate, totalMs };
 
   // بيانات آخر بناء في KV — للمراقبة (البند 5)
   try {
