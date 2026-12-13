@@ -1,48 +1,34 @@
 // lib/merchant-feed-r2.ts — phase-abc: توليد merchant feeds ورفعها إلى R2 (البند 6)
 // ═══════════════════════════════════════════════════════════════════════
-// الحقيقة الحية (audit 2026-11-23): الـ merchant feed ميت 404 في كل العناوين
-//   (api/laclarc/rpc/usd) — قناة Google Shopping واقفة. السبب المعماري:
-//   select(*) ≈ 10.4KB/row = 565MB/fetch مقابل projection مينيمال + XML فـ SQL.
+// 🚨 CURRENCY-UNIT FIX (2026-12-13 — الجذر الحقيقي ديال Google 0 approved /
+//    107K limited): أثمنة الـ DB هي USD (بروف حي: laclarc.com/products/97030
+//    = $9.99 = نفس الثمن فالـ FB ads)، والكود القديم كان كيعتبرها DZD وكيقسم
+//    على سعر الصرف → 91% ديال الأثمنة فالـ feed كانت < $1 (49,643 من 54,578)
+//    → تناقض قاتل مع صفحات الهبوط → Google كيحدد كلشي.
+//    الإصلاح: الـ USD feed مباشر بلا أي تحويل، والـ DZD feed = USD × rate
+//    (الضرب المعكوس) — نفس منطق PaymentModal (totalAmountDZD = total × rate).
+//    زيادة: فلاتر جودة (سقف الأثمنة الشاذة 0.5–2000)، تنظيف HTML من الوصف
+//    (داخل الـ worker — SQLite ما عندوش regexp_replace)، +
+//    g:identifier_exists=no للمنتجات غير الموسومة (CJ generic).
 //
-// 🚨 ops-fix (2026-11-25) — الجذر الحقيقي توصلنا بيه بعد forensics:
-//   1) 🐛 KEYSET OVERLAP BUG (القاتل الأساسي): الـ loop كان كياخذ MAX(id) تاع الصفحة
-//      كـ continuation key مع فلتر id < MAX → كل صفحة جديدة كتعاود 4999 من 5000 صف
-//      (99.98% overlap) → 54,235 صفحة بدل 11 → ساعات ديال القراءة → القتل المضمون
-//      فـ 15 دقيقة (exceededWallTime — السقف الصلب ديال scheduled handler، ما كيتconfigاش).
-//      دليل: Workers Logs 03:00:05 [feed] FX logged → 03:15:04 exceededWallTime،
-//      والقياس الحي: advance=1 id/صفحة (97928→97927→97926) بدل ~5000.
-//      الإصلاح: continuation = MIN(id) تاع الصفحة → advance كامل ~5000/صفحة → 11 صفحات.
-//   2) exceededCpu (2026-11-24 03:00) — سقف CPU الافتراضي 30s — fix: limits.cpu_ms=300000.
-//   3) تحصين: القراءة عبر openRwSql (المسار المباشر المثبت فنفس كونتكس cron — sweeper
-//      1-2s كل ساعة) + fallback openRoSql/Hyperdrive؛ pass وحدة على الصفحات (USD كيتحوّل
-//      من نفس الـ chunk فالـ worker — نص egress ديال Supabase ~120MB بدل ~240MB يومياً)؛
-//      progress log لكل صفحة؛ FEEDS_DONE/FEEDS_ERROR فـ system_events؛ ميزانية wall 11min
-//      + abort ديال multipart عند الفشل — الـ feeds القديمة كتبقى سليمة.
-//   4) 🛡️ تحصين إضافي (2026-11-25 مساءً — مراجعة draft pagination): MAX_PAGES=30
-//      (egress guard على عدد الصفحات) + إنذار صلب nextId >= lastId (صرامة تقدم
-//      المؤشر) — حواجز ثانية فوق wall budget، الحارس الأساسي.
-//   5) 🐛 UNIFORM PART SIZE (2026-11-26 03:00 UTC — أول cron كامل بالكود المصحح
-//      530d96c+945a935): الـ SQL/Pagination خدم مزيان (11 صفحة، 54,235 item لكل
-//      عملة، 86s) ولكنه طاح فـ completeMultipartUpload: "All non-trailing parts
-//      must have the same length. (10048)" — R2 أص severe من S3: كل الأجزاء إلا
-//      الأخيرة خاصها نفس الطول بالضبط، والـ buffer القديم كان كيصب كامل كيفما فات
-//      8MiB (يعني part = 8MiB + بقايا الـ chunk الأخير ~10.9MB) → أطوال متغيرة
-//      → الرفض + abort. الإصلاح: drainUploadBuffer/emitPart — القص حرفي من قدام
-//      الـ FIFO: كل part غير الأخير = بالضبط PART_TARGET_BYTES، الأخير حر (<8MiB).
-//      نفس توقيعات pushChunk/flushTail ومواقع الاستدعاء، نفس ميزانية الذاكرة،
-//      abort/complete unchanged. Byte-test حي: كل الأجزاء غير الأخيرة =
-//      8388608 بالضبط + SHA-256 تاع إعادة التجميع مطابق للستريم الأصلي + حالات
-//      حدية (exact-8MiB، tiny، micro-chunks).
+// 🚨 D1-NATIVE FIX (2026-12-13 — السبب الفعلي ديال توقف البناء من 2026-12-02):
+//    بعد Phase III (Postgres→D1) الـ pageSql بقا فيه PG-isms ما كيفهمهمش D1:
+//    `images[1]` (فهرسة مصفوفة PG) → D1_ERROR: syntax error كل ليلة 03:00 →
+//    FEEDS_ERROR صامت فـ D1 system_events (ما كانش كنشوفوه فSupabase).
+//    الإصلاح: SQL مينيمال 100% SQLite (بلا string_agg / left() / images[1] /
+//    regexp_replace) — بناء الـ XML كامل داخل الـ worker (escape + strip HTML
+//    فـ JS). Keyset: id < MIN(id) ديال الصفحة السابقة — صفر overlap.
+//    شواهد D1 (live): 60,410 in-stock · 60,372 بثمن سليم · صفر بلا صورة ·
+//    D1.price = USD (مطابق للموقع).
 // ═══════════════════════════════════════════════════════════════════════
-// ─── CURRENCY-UNIT FIX (2026-12-13 — الجذر الحقيقي ديال Google 0 approved /
-// 107K limited): أثمنة الـ DB هي USD (بروف حي: site $9.99 لـ id 97030 = نفس
-// الثمن فالـ FB ads)، والكود القديم كان كيعتبرها DZD وكيقسم على سعر الصرف
-// → 91% ديال الأثمنة فالـ feed كانت < $1 (49,643 من 54,578) → تناقض قاتل
-// مع صفحات الهبوط → Google كيحدد كلشي. الإصلاح: الـ USD feed مباشر بلا
-// أي تحويل، والـ DZD feed = USD × rate (الضرب المعكوس) — نفس منطق
-// PaymentModal (totalAmountDZD = total × EXCHANGE_RATE). زيادة فلاتر جودة:
-// استبعاد shipping_blocked، سقف الأثمنة الشاذة (0.5–2000)، تنظيف HTML من
-// الوصف، + g:identifier_exists=no للمنتجات غير الموسومة (CJ generic).
+// 🚨 ops-fix (2026-11-25) — الجذر الحقيقي توصلنا بيه بعد forensics:
+//    1) KEYSET OVERLAP BUG: continuation = MIN(id) ماشي MAX (99.98% overlap).
+//    2) exceededCpu → limits.cpu_ms=300000 (wrangler.jsonc).
+//    3) openRwSql مباشر + fallback، ميزانية wall 11min + abort عند الفشل.
+//    4) MAX_PAGES=30 egress guard.
+//    5) UNIFORM PART SIZE: R2 كيفرض نفس طول كل part إلا الأخير —
+//       drainUploadBuffer كيقص حرفي PART_TARGET_BYTES من قدام الـ FIFO.
+// ═══════════════════════════════════════════════════════════════════════
 import { openRoSql, openRwSql, logSystemEvent, type CronSql } from './cron-db';
 import { getUsdPerDzdRate } from './fx';
 import type { KvLike } from './kv-store';
@@ -59,8 +45,8 @@ const FEED_USD_KEY = 'feeds/merchant-feed-usd.xml';
 // 11 دقيقة كنوقفو وننصحّحو (abort) باش الـ feeds القديمة تبقى هي لي خدّامة.
 const WALL_BUDGET_MS = 11 * 60 * 1000;
 // 🛡️ egress guard إضافي (belt-and-braces): سقف الصفحات — 30 × 5000 = 150k منتج
-//    (≈ 3× الكتالوج الحالي 54k). الحارس الأساسي هو wall budget (كيشمل حتى بطء DB)؛
-//    هادا كيوقف أي انحلال مستقبلي فالـ pagination بخطأ واضح فـ FEEDS_ERROR.
+//    (≈ 2.5× الكتالوج الحالي 60k). الحارس الأساسي هو wall budget (كيشمل حتى
+//    بطء DB)؛ هادا كيوقف أي انحلال مستقبلي فالـ pagination بخطأ واضح فـ FEEDS_ERROR.
 const MAX_PAGES = 30;
 
 export interface FeedResult {
@@ -80,58 +66,69 @@ export interface FeedsResult {
   totalMs: number;
 }
 
-// ─── XML escape — سلسلة replace داخل SQL (كتبنى في Postgres — بلا دالة خارجية) ───
-function sqlEsc(colExpr: string): string {
-  return `replace(replace(replace(${colExpr}, '&', '&amp;'), '<', '&lt;'), '>', '&gt;')`;
+// ─── الصفحة الواحدة — SELECT مينيمال 100% SQLite-native (D1) ───
+// لا string_agg ولا left() ولا images[1] ولا regexp_replace — كل توليد XML
+// والتنظيف كيتم فالـ worker (buildItem/stripHtml). Keyset: (? IS NULL OR id < ?)
+// → نمرر [lastId, lastId] (placeholder واحد مكرر جوج مرات — D1 bind بالعدد).
+function pageSql(): string {
+  return `
+    SELECT id, title,
+           COALESCE(NULLIF(description, ''), title) AS description,
+           price,
+           COALESCE(NULLIF(image_url, ''), '${SITE}/placeholder.jpg') AS image_link,
+           COALESCE(NULLIF(category, ''), 'other') AS category
+    FROM products
+    WHERE stock_status = 1
+      AND price BETWEEN 0.5 AND 2000
+      AND (? IS NULL OR id < ?)
+    ORDER BY id DESC
+    LIMIT ${PAGE}`;
 }
 
-// ─── الصفحة الواحدة — كل توليد XML (USD) في Postgres؛ DZD كيتحوّل فالـ worker ───
-// 🐛 FIX: continuation key هو MIN(id) تاع الصفحة (next_id) — ماشي MAX!
-//   ORDER BY id DESC LIMIT 5000 → آخر صف فالصفحة هو الأصغر → id < MIN كيعطي
-//   الصفحة الجاية بلا أي overlap (advance ≈ 5000 id/صفحة → 11 صفحات لـ 54k منتج).
-function pageSql(): string {
-  // تنظيف الوصف: نحيّد وسوم HTML (كيولّيو "&lt;p&gt;" نصية فالـ feed) ونجمع المسافات
-  // — Google كيبغي نص عاري. الفلاتر: stock + ماشي shipping_blocked + ثمن سليم.
-  const descSql =
-    "left(regexp_replace(regexp_replace(COALESCE(NULLIF(description, ''), title), '<[^>]*>', ' ', 'gi'), '\\s+', ' ', 'g'), 5000)";
-  const sql = `
-    WITH page AS (
-      SELECT id, title,
-             ${descSql} AS description,
-             price,
-             COALESCE(NULLIF(image_url, ''), images[1], '${SITE}/placeholder.jpg') AS image_link,
-             COALESCE(NULLIF(category, ''), 'other') AS category
-      FROM products
-      WHERE stock_status = true
-        AND (shipping_blocked IS NOT TRUE)
-        AND price BETWEEN 0.5 AND 2000
-        AND ($1::bigint IS NULL OR id < $1::bigint)
-      ORDER BY id DESC
-      LIMIT ${PAGE}
-    )
-    SELECT COALESCE(MIN(id), 0) AS next_id, COUNT(*)::int AS n,
-      COALESCE(string_agg(
-        '<item>' ||
-        '<g:id>' || id || '</g:id>' ||
-        '<title>' || ${sqlEsc("COALESCE(left(title, 150), '')")} || '</title>' ||
-        '<description>' || ${sqlEsc('description')} || '</description>' ||
-        '<link>' || '${SITE}/products/' || id || '</link>' ||
-        '<g:image_link>' || ${sqlEsc('image_link')} || '</g:image_link>' ||
-        '<g:price>' || round(price, 2)::text || ' USD' || '</g:price>' ||
-        '<g:condition>new</g:condition>' ||
-        '<g:availability>in stock</g:availability>' ||
-        '<g:identifier_exists>no</g:identifier_exists>' ||
-        '<g:product_type>' || ${sqlEsc('category')} || '</g:product_type>' ||
-        '<g:item_group_id>' || id || '</g:item_group_id>' ||
-        '</item>'
-      , chr(10) ORDER BY id DESC), '') AS items_xml
-    FROM page`;
-  return sql;
+// ─── أدوات النص (worker-side) ───
+function xmlEsc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** حيّد وسوم HTML (CJ descriptions كتجي بـ <p>/<br>/<span>) + نجّع المسافات */
+function stripHtml(s: string): string {
+  return s.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+interface FeedRow {
+  id: number;
+  title: string;
+  description: string;
+  price: number;
+  image_link: string;
+  category: string;
+}
+
+function buildItem(r: FeedRow): string {
+  const title = String(r.title ?? '').slice(0, 150);
+  const desc = stripHtml(String(r.description ?? '')).slice(0, 5000) || title;
+  const price = Number(r.price);
+  const id = String(r.id);
+  return (
+    '<item>' +
+    '<g:id>' + id + '</g:id>' +
+    '<title>' + xmlEsc(title) + '</title>' +
+    '<description>' + xmlEsc(desc) + '</description>' +
+    '<link>' + SITE + '/products/' + id + '</link>' +
+    '<g:image_link>' + xmlEsc(String(r.image_link ?? SITE + '/placeholder.jpg')) + '</g:image_link>' +
+    '<g:price>' + price.toFixed(2) + ' USD</g:price>' +
+    '<g:condition>new</g:condition>' +
+    '<g:availability>in stock</g:availability>' +
+    '<g:identifier_exists>no</g:identifier_exists>' +
+    '<g:product_type>' + xmlEsc(String(r.category ?? 'other')) + '</g:product_type>' +
+    '<g:item_group_id>' + id + '</g:item_group_id>' +
+    '</item>'
+  );
 }
 
 // ─── التحويل USD → DZD داخل الـ worker (الضرب المعكوس — علاش: DB = USD) ───
-// آمن: '<' فالأوصاف/العناوين/الفئات مفرّغ فـ SQL (sqlEsc) → <g:price> كيبان
-// غير فسطر الثمن. نفس rounding تاع round(price*rate, 2).
+// آمن: '<' فالأوصاف/العناوين/الفئات مفرّغ فـ buildItem (xmlEsc) → <g:price>
+// كيبان غير فسطر الثمن. نفس rounding تاع round(price*rate, 2).
 function dzdItemsFromUsd(usdXml: string, rate: number): string {
   return usdXml.replace(/<g:price>(\d+(?:\.\d+)?) USD<\/g:price>/g, (_m, p: string) => {
     const dzd = Math.round((parseFloat(p) * rate) * 100) / 100;
@@ -174,9 +171,7 @@ function newUploadState(): UploadState {
 // 🐛 FIX (2026-11-26): R2 كيفرض UNIFORM PART SIZE على كل الأجزاء إلا الأخيرة
 //   ((10048) "All non-trailing parts must have the same length"). القص هنا
 //   حرفي من قدام الـ FIFO: كل part غير الأخير كيخرج بالضبط PART_TARGET_BYTES،
-//   والأخير فقط يمكن يكون أصغر. القديم كان كيصب الـ buffer كامل كيفما فات
-//   8MiB → أطوال متغيرة → complete() مرفوض بعد 86s و54,235 item (شاهد
-//   FEEDS_ERROR 2026-11-26 03:01:33Z).
+//   والأخير فقط يمكن يكون أصغر.
 async function emitPart(
   mp: R2MultipartUploadLike,
   st: UploadState,
@@ -274,7 +269,7 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
     return failBoth('no_bucket');
   }
 
-  // 🩹 المسار المباشر (RW) أولاً — مثبت سريع فنفس كونتكس cron — Hyperdrive fallback
+  // 🩹 المسار المباشر (RW) أولاً — D1 (env.DB) — openRoSql نفس الشي (Phase III)
   const sql: CronSql | null = (await openRwSql(env)) || (await openRoSql(env));
   if (!sql) {
     console.warn('[feed] no SQL client (rw + ro missing) — build skipped');
@@ -315,7 +310,7 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
       dzd.skipped = 'no_rate';
     }
 
-    let lastId = Number.MAX_SAFE_INTEGER;
+    let lastId: number | null = Number.MAX_SAFE_INTEGER;
     for (;;) {
       if (Date.now() - t0 > WALL_BUDGET_MS) {
         throw new Error(`wall_budget_exceeded_at_page_${pages}`);
@@ -324,32 +319,45 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
         throw new Error(`feed pagination exceeded ${MAX_PAGES} pages — aborting (egress guard)`);
       }
       const tq = Date.now();
-      const rows = await sql.unsafe(pageQuery, [lastId]);
+      const rows = (await sql.unsafe(pageQuery, [lastId, lastId])) as Record<string, unknown>[];
       const qMs = Date.now() - tq;
-      const row = rows[0];
-      if (!row || !row.items_xml || Number(row.n) === 0) break;
-      const xml = String(row.items_xml);
+      if (!rows || rows.length === 0) break;
+
+      const items: string[] = [];
+      for (const row of rows) {
+        items.push(
+          buildItem({
+            id: Number(row.id),
+            title: String(row.title ?? ''),
+            description: String(row.description ?? ''),
+            price: Number(row.price),
+            image_link: String(row.image_link ?? ''),
+            category: String(row.category ?? 'other'),
+          }),
+        );
+      }
+      const xml = items.join('\n');
       await pushChunk(mpUsd, stUsd, xml);
       await pushChunk(mpUsd, stUsd, '\n');
-      usd.items += Number(row.n);
+      usd.items += rows.length;
       if (mpDzd && stDzd && rate) {
         await pushChunk(mpDzd, stDzd, dzdItemsFromUsd(xml, rate));
         await pushChunk(mpDzd, stDzd, '\n');
-        dzd.items += Number(row.n);
+        dzd.items += rows.length;
       }
       pages++;
       console.log(
-        `[feed] page ${pages} rows=${Number(row.n)} q_ms=${qMs} dzd_bytes=${stDzd ? stDzd.bytes : 0} usd_bytes=${stUsd ? stUsd.bytes : 0} elapsed_ms=${Date.now() - t0}`,
+        `[feed] page ${pages} rows=${rows.length} q_ms=${qMs} dzd_bytes=${stDzd ? stDzd.bytes : 0} usd_bytes=${stUsd ? stUsd.bytes : 0} elapsed_ms=${Date.now() - t0}`,
       );
-      // 🐛 FIX: continuation = MIN(id) تاع الصفحة (next_id) — id < MIN كيضمن صفر overlap
-      const nextId = Number(row.next_id);
-      if (!Number.isFinite(nextId) || nextId <= 0 || Number(row.n) < PAGE) break;
-      // 🛡️ المؤشر خاصو ينقص صرامة (MIN ديال الصفحة < المؤشر ديالها — مضمون فـ SQL؛
-      //    هادا إنذار صلب إلا تخرق الفرضية مستقبلاً — بدل حلقة صامتة)
-      if (nextId >= lastId) {
-        throw new Error(`feed keyset not advancing (nextId=${nextId} >= lastId=${lastId}) — aborting`);
+
+      // 🐛 FIX: continuation = MIN(id) تاع الصفحة (id أصغر صف) — صفر overlap
+      const minId = Math.min(...rows.map((r) => Number(r.id)));
+      if (!Number.isFinite(minId) || minId <= 0 || rows.length < PAGE) break;
+      // 🛡️ المؤشر خاصو ينقص صرامة — إنذار صلب إلا تخرق الفرضية (حلقة صامتة ممنوعة)
+      if (lastId !== null && minId >= lastId) {
+        throw new Error(`feed keyset not advancing (minId=${minId} >= lastId=${lastId}) — aborting`);
       }
-      lastId = nextId;
+      lastId = minId;
     }
 
     await pushChunk(mpUsd, stUsd, FOOTER);
@@ -376,7 +384,7 @@ export async function buildAllFeeds(env: CfCronEnv): Promise<FeedsResult> {
     mpUsd = null;
   }
 
-  // شاهد DB — FEEDS_DONE/FEEDS_ERROR فـ system_events (مثل SWEEPER_DONE/PRICE_SYNC_DONE)
+  // شاهد DB — FEEDS_DONE/FEEDS_ERROR فـ system_events (D1) — مثل SWEEPER_DONE
   try {
     if (buildError) {
       await logSystemEvent(
