@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import PaymentModal from './PaymentModal';
@@ -83,24 +83,94 @@ const CURATED_DEMO_REELS: Product[] = [
   }
 ];
 
-export default function ShoppableReels({ products = [] }: { products?: Product[] }) {
-  // ✨ فلترة المنتجات التي تحتوي على فيديو، واختيار أول 8 فقط لمنع تكدس الصفحة
-  const videoProducts = products.filter(p => p.video_url && p.video_url.trim().length > 0).slice(0, 8);
+// ═══ REELS-V1 (2026-12-14) ═══
+// القسم كيتغذى مباشرة من /api/reels — كل المنتجات اللي عندهم فيديو (بلا حد 8).
+// سابقاً: أول 8 من feed الهوم — أغلبهم بلا فيديو → القسم كيبان خاوي/عشوائي.
+const REELS_PAGE = 120; // نفس REELS_PER_PAGE فالـ API
+
+export default function ShoppableReels() {
   // ✨ القسم يظهر فقط بفيديوهات حقيقية من DB — الديمو للتطوير فقط (Tenet #26)
   const DEMO_ALLOWED = process.env.NODE_ENV === 'development'; // inline وقت البناء — صفر runtime cost
-  const activeReels: Product[] =
-    videoProducts.length > 0 ? videoProducts
-    : DEMO_ALLOWED ? CURATED_DEMO_REELS
-    : [];
 
+  const [reels, setReels] = useState<Product[]>([]);
+  const [visibleCount, setVisibleCount] = useState(0);
+  const [totalReels, setTotalReels] = useState(0);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingPage, setLoadingPage] = useState(false);
   const [selectedReelIndex, setSelectedReelIndex] = useState<number | null>(null);
   const [isMuted, setIsMuted] = useState(true);
   const [isPlaying, setIsPlaying] = useState(true);
   const [isPaymentOpen, setIsPaymentOpen] = useState(false);
-  
+
   const videoRef = useRef<HTMLVideoElement>(null);
-  const currentReel = selectedReelIndex !== null ? activeReels[selectedReelIndex] : null;
+  const sentinelRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
+
+  // ✨ أول طلعة — /api/reels?page=1 (كل المنتجات اللي عندهم فيديو)
+  useEffect(() => {
+    let alive = true;
+    fetch('/api/reels?page=1')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { items?: Product[]; total?: number; hasMore?: boolean } | null) => {
+        if (!alive || !d || !Array.isArray(d.items)) return;
+        const items = d.items.filter((p) => p && p.video_url);
+        setReels(items);
+        setTotalReels(Number(d.total) || items.length);
+        setHasMore(Boolean(d.hasMore));
+        setVisibleCount(Math.min(items.length, REELS_PAGE));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  // ✨ الصفحات اللي موراها — الـ sentinel ولا الپلير كيطلبهم وقت الحاجة برك
+  const loadMore = useCallback(async () => {
+    if (loadingPage) return;
+    setLoadingPage(true);
+    try {
+      const next = page + 1;
+      const res = await fetch(`/api/reels?page=${next}`);
+      if (res.ok) {
+        const d = await res.json();
+        if (d && Array.isArray(d.items) && d.items.length > 0) {
+          setReels((prev) => {
+            const seen = new Set(prev.map((p) => String(p.id)));
+            return [...prev, ...(d.items as Product[]).filter((p) => p?.video_url && !seen.has(String(p.id)))];
+          });
+          setPage(next);
+        }
+        if (d && typeof d.hasMore === 'boolean') setHasMore(d.hasMore);
+      }
+    } catch {
+      // fail-open — اللي محمّل كيبقى
+    } finally {
+      setLoadingPage(false);
+    }
+  }, [page, loadingPage]);
+
+  // ✨ القايمة الموحدة — بلا سقف 8 · الويندو كيتوسّع تدريجياً
+  const activeReels = reels.slice(0, visibleCount);
+  const demoReels: Product[] = DEMO_ALLOWED && activeReels.length === 0 ? CURATED_DEMO_REELS : [];
+  const viewReels: Product[] = activeReels.length > 0 ? activeReels : demoReels;
+
+  // ✨ sentinel الستريب الأفقي — يجي فوق آخر بطاقة، كيوسّع الويندو وقت ما يتشاف
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        setVisibleCount((vc) => Math.min(vc + REELS_PAGE, reels.length));
+        if (reels.length - visibleCount <= REELS_PAGE / 2 && hasMore) loadMore();
+      },
+      { rootMargin: '600px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [reels.length, visibleCount, hasMore, loadMore]);
+
+  const currentReel = selectedReelIndex !== null ? viewReels[selectedReelIndex] : null;
 
   // ✨ Autoplay آمن: ديميوم muted فالبداية — unmute فقط بعد تفاعل مستخدم
   // (سياسات Chrome/Safari: autoplay بالصوت ممنوع — إلا حظرنا التبديل، الفيديو يجمّد)
@@ -128,7 +198,7 @@ export default function ShoppableReels({ products = [] }: { products?: Product[]
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedReelIndex, activeReels.length]);
+  }, [selectedReelIndex, viewReels.length]);
 
   const togglePlay = () => {
     if (videoRef.current) {
@@ -143,17 +213,19 @@ export default function ShoppableReels({ products = [] }: { products?: Product[]
 
   const nextReel = () => {
     if (selectedReelIndex !== null) {
-      setSelectedReelIndex((selectedReelIndex + 1) % activeReels.length);
+      // آخر فيديو محمّل + كاين المزيد → نجيب الصفحة اللي موراها قبل ما ندور
+      if (selectedReelIndex + 1 >= viewReels.length && activeReels.length > 0 && hasMore) loadMore();
+      setSelectedReelIndex((selectedReelIndex + 1) % viewReels.length);
     }
   };
 
   const prevReel = () => {
     if (selectedReelIndex !== null) {
-      setSelectedReelIndex((selectedReelIndex - 1 + activeReels.length) % activeReels.length);
+      setSelectedReelIndex((selectedReelIndex - 1 + viewReels.length) % viewReels.length);
     }
   };
 
-  if (!activeReels || activeReels.length === 0) return null;
+  if (viewReels.length === 0) return null;
 
   const safePrice = currentReel ? Number(currentReel.price) || 0 : 0;
   const safeCartItems = currentReel ? [{
@@ -178,14 +250,21 @@ export default function ShoppableReels({ products = [] }: { products?: Product[]
             <p className="text-xs text-gray-500">See trending innovations tested live in action</p>
           </div>
         </div>
-        <span className="text-xs font-bold text-[#5B7EA6] uppercase tracking-wider bg-fog-50 px-3 py-1 rounded-full border border-fog-100">
-          Tap to Watch
-        </span>
+        <div className="flex items-center gap-2">
+          {totalReels > 0 && (
+            <span className="text-xs font-bold text-[#5B7EA6] bg-fog-50 px-3 py-1 rounded-full border border-fog-100">
+              {totalReels} reels
+            </span>
+          )}
+          <span className="text-xs font-bold text-[#5B7EA6] uppercase tracking-wider bg-fog-50 px-3 py-1 rounded-full border border-fog-100">
+            Tap to Watch
+          </span>
+        </div>
       </div>
 
       {/* Horizontal Story Cards Carousel */}
       <div className="flex gap-4 overflow-x-auto pb-5 scrollbar-hide touch-pan-x pl-4 sm:pl-6 pr-4 sm:pr-6">
-        {activeReels.map((reel, idx) => {
+        {viewReels.map((reel, idx) => {
           const price = Number(reel.price) || 0;
           const img = reel.image_url || reel.image || '/icon-512.png';
 
@@ -227,6 +306,19 @@ export default function ShoppableReels({ products = [] }: { products?: Product[]
             </div>
           );
         })}
+
+        {/* REELS-V1 — sentinel: كيوسّع الويندو + كيجيب الصفحات اللي موراها · shimmer أثناء الجلب */}
+        {activeReels.length > 0 && (
+          <>
+            <div ref={sentinelRef} className="w-px shrink-0 self-stretch" aria-hidden="true" />
+            {loadingPage && (
+              <div
+                className="aspect-[9/16] w-[42vw] max-w-[180px] sm:w-[180px] shrink-0 rounded-3xl bg-gray-200/80 animate-pulse"
+                aria-hidden="true"
+              />
+            )}
+          </>
+        )}
       </div>
 
       {/* =========================================================================
