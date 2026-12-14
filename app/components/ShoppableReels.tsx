@@ -8,6 +8,8 @@ import { useRouter } from 'next/navigation';
 import { IMG } from '@/lib/imageOptimizer';
 import GlassIcon, { GlassInline } from '@/components/ui/GlassIcon';
 
+// ═══ REELS-V2 (2026-12-15): سحب باللمس فالپلير (فوق=التالي · تحت=السابق · يمين/يسار=تنقل) + snap-x للستريب الأفقي ═══
+
 
 interface Product {
   id: string | number;
@@ -105,6 +107,7 @@ export default function ShoppableReels() {
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const router = useRouter();
 
   // ✨ أول طلعة — /api/reels?page=1 (كل المنتجات اللي عندهم فيديو)
@@ -225,6 +228,40 @@ export default function ShoppableReels() {
     }
   };
 
+  // ✨ REELS-V2 — جستشر السحب فالپلير ملء الشاشة: نفس تجربة TikTok/Instagram فالهاتف
+  // فوق (dy<0) = التالي · تحت (dy>0) = السابق · يمين/يسار = نفس التنقل — المحور المهيمن هو اللي كيحكم
+  const SWIPE_MIN_PX = 48;  // أقل من هادشي = كليك عادي (الضغط على الفيديو كيبقى خدام)
+  const SWIPE_MAX_MS = 900; // سحب بطيء بزاف ماشي جستشر
+
+  const onPlayerTouchStart = (e: React.TouchEvent) => {
+    const t = e.touches[0];
+    // الجستشر ما كيبديش من زر/لينك — باش الكليكات ديالهم يبقاو نقيين
+    if (!t || (e.target as HTMLElement)?.closest?.('button, a, input')) {
+      touchStartRef.current = null;
+      return;
+    }
+    touchStartRef.current = { x: t.clientX, y: t.clientY, t: Date.now() };
+  };
+
+  const onPlayerTouchEnd = (e: React.TouchEvent) => {
+    const s = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!s || selectedReelIndex === null) return;
+    if ((e.target as HTMLElement)?.closest?.('button, a, input')) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - s.x;
+    const dy = t.clientY - s.y;
+    const dt = Date.now() - s.t;
+    if (dt > SWIPE_MAX_MS) return;
+    if (Math.abs(dx) < SWIPE_MIN_PX && Math.abs(dy) < SWIPE_MIN_PX) return;
+    if (Math.abs(dy) >= Math.abs(dx)) {
+      if (dy < 0) nextReel(); else prevReel();
+    } else {
+      if (dx < 0) nextReel(); else prevReel();
+    }
+  };
+
   if (viewReels.length === 0) return null;
 
   const safePrice = currentReel ? Number(currentReel.price) || 0 : 0;
@@ -263,7 +300,7 @@ export default function ShoppableReels() {
       </div>
 
       {/* Horizontal Story Cards Carousel */}
-      <div className="flex gap-4 overflow-x-auto pb-5 scrollbar-hide touch-pan-x pl-4 sm:pl-6 pr-4 sm:pr-6">
+      <div className="flex gap-4 overflow-x-auto pb-5 scrollbar-hide touch-pan-x snap-x snap-mandatory scroll-pl-4 sm:scroll-pl-6 pl-4 sm:pl-6 pr-4 sm:pr-6">
         {viewReels.map((reel, idx) => {
           const price = Number(reel.price) || 0;
           const img = reel.image_url || reel.image || '/icon-512.png';
@@ -272,7 +309,7 @@ export default function ShoppableReels() {
             <div
               key={reel.id || idx}
               onClick={() => setSelectedReelIndex(idx)}
-              className="relative aspect-[9/16] w-[42vw] max-w-[180px] sm:w-[180px] shrink-0 rounded-3xl overflow-hidden cursor-pointer group shadow-lg hover:shadow-2xl transition-all duration-300 active:scale-95 ring-1 ring-black/5"
+              className="relative aspect-[9/16] w-[42vw] max-w-[180px] sm:w-[180px] snap-start shrink-0 rounded-3xl overflow-hidden cursor-pointer group shadow-lg hover:shadow-2xl transition-all duration-300 active:scale-95 ring-1 ring-black/5"
             >
               <Image
   src={IMG.card(img)}          // 🆕 400w webp بدل الأصل الكامل
@@ -331,8 +368,10 @@ export default function ShoppableReels() {
         >
           {/* الحاوية الرئيسية: تملأ الشاشة على الهاتف، وتكون بحجم محدد على الكمبيوتر */}
           <div 
-            className="relative w-full h-full sm:w-[400px] sm:h-[90vh] sm:max-h-[850px] bg-black sm:rounded-[2rem] overflow-hidden shadow-2xl"
+            className="relative w-full h-full sm:w-[400px] sm:h-[90vh] sm:max-h-[850px] bg-black sm:rounded-[2rem] overflow-hidden shadow-2xl touch-none"
             onClick={e => e.stopPropagation()}
+            onTouchStart={onPlayerTouchStart}
+            onTouchEnd={onPlayerTouchEnd}
           >
             {/* الفيديو: مطلق (absolute) ويملأ الحاوية بنسبة 100% بدون أي هوامش سوداء */}
             <video
@@ -396,7 +435,7 @@ export default function ShoppableReels() {
             )}
 
             {/* أزرار التنقل الجانبية (يسار ويمين) */}
-            <div className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-3">
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-3">
               <button
                 type="button"
                 onClick={prevReel}
@@ -413,6 +452,8 @@ export default function ShoppableReels() {
               >
                 <GlassIcon ch="▼" size="xs" />
               </button>
+              {/* REELS-V2 — تذكير بالسحب فالهاتف */}
+              <span aria-hidden="true" className="hidden sm:block text-[9px] font-bold text-white/50 tracking-[0.3em] select-none [writing-mode:vertical-rl]">SWIPE</span>
             </div>
 
             {/* بطاقة الشراء الزجاجية السفلية (مع هوامش آمنة Safe Area) */}
