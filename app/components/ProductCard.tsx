@@ -325,6 +325,14 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
           {/* GOOGLE-GRID v6 — scrim وعنوان-على-الصورة تحيدو: العنوان ولّى تحت
               البلاطة كيما نتائج صور Google اللي طلب المالك بالضبط */}
 
+          {/* ✨ UI-8 — بادج الخصم على زاوية الصورة (نفس قواعد TRUST: خصم حقيقي 1-89% برك)
+              القلب فوق يمين — البادج فوق يسار = ما كيتصادموش */}
+          {discountText && (
+            <span className="absolute top-2.5 left-2.5 z-[5] px-2 py-[3px] rounded-full bg-coral-600 text-white text-[10px] font-black leading-none shadow-md">
+              {discountText}
+            </span>
+          )}
+
           {/* ✨ [glasscard] بانل الزجاج — mockup hover (ديسكتوب برك):
               كيطلع من لتحت .4s ease-in + blur 15px + دخول متدرج
               title → قسم → أيقونات calc(0.12s + 0.15s × i).
@@ -377,25 +385,19 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
         {/* GOOGLE-GRID v6 — المعلومات تحت البلاطة كيما نتائج صور Google:
             العنوان (سطرين) + سطر المصدر والسعر. قواعد الثقة كما هي:
             FIX-ZERO (بلا سعر = بلا صف) + TRUST (خصم حقيقي 1-89% برك) */}
+        {/* ✨ UI-8 — السعر هو النجم: كبير وغامق، بلا "Laclarc ·" مكرر فكل كارت
+            (الشيرا كيعرف من فين بيجي أصلاً) — القديم: أيقونة + Laclarc + · + سعر صغير */}
         <div className="pc-info px-0.5 pt-2 pb-1 min-w-0">
           <h3 className="pc-title text-[13px] leading-[1.45] font-medium line-clamp-2">
             {product.title}
           </h3>
 
           {safePrice > 0 && (
-            <div className="pc-meta flex items-center gap-1.5 mt-1.5 text-[11.5px] leading-none min-w-0">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0">
-                <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
-                <line x1="3" y1="6" x2="21" y2="6" />
-                <path d="M16 10a4 4 0 0 1-8 0" />
-              </svg>
-              <span className="pc-source font-semibold shrink-0">Laclarc</span>
-              <span className="pc-sep" aria-hidden="true">&middot;</span>
-              <span className="pc-price font-semibold">${safePrice.toFixed(2)}</span>
+            <div className="pc-meta flex items-baseline gap-1.5 mt-1.5 min-w-0">
+              <span className="pc-price text-[14px] font-black text-temu-black leading-none tracking-tight">${safePrice.toFixed(2)}</span>
               {displayOriginalPrice > safePrice && (
                 <span className="pc-orig line-through">${displayOriginalPrice.toFixed(2)}</span>
               )}
-              {discountText && <span className="pc-disc">{discountText}</span>}
             </div>
           )}
         </div>
@@ -465,15 +467,16 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
         </div>
       )}
 
-      {/* ✨ [homecard] زوج الأزرار pill — Add غامق + Quick View مفرغ (كما في mockup)
-          ✨ [glasscard] pc-pills = مخبي في الديسكتوب (أيقونات البانل عوضاتو) —
-          موبايل كيما هو */}
-      <div className="pc-pills p-3 pt-2 mt-auto flex items-center gap-2">
+      {/* ✨ UI-5 — زر واحد عريض فالموبايل: زوج الأزرار (Add + Quick View) كان تشويش
+          وأهداف صغير (34px/10.5px). Quick View فالموبايل بلا قيمة (الكليك على الكارت
+          كيحل المنتج) — الديسكتوب كيبقى بالأيقونات العائمة (pc-glass hover).
+          40px ارتفاع = هدف صبع مريح */}
+      <div className="pc-pills p-3 pt-2 mt-auto">
         <button
           type="button"
           onClick={handleAddToCart}
           aria-live="polite"
-          className={`pc-pill-add h-[34px] flex-[1.35] rounded-full text-white text-[10.5px] font-extrabold flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer active:scale-95 ${
+          className={`pc-pill-add h-[40px] w-full rounded-full text-white text-[12.5px] font-extrabold flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer active:scale-95 ${
             isAdded ? 'bg-maroccan-tea-600' : 'bg-temu-black'
           }`}
         >
@@ -484,14 +487,6 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
           ) : (
             'Add to Cart'
           )}
-        </button>
-        <button
-          type="button"
-          onClick={openQV}
-          aria-haspopup="dialog"
-          className="pc-pill-qv h-[34px] flex-1 rounded-full border border-temu-gray-border bg-white text-temu-gray-text text-[10.5px] font-bold flex items-center justify-center transition-all duration-200 cursor-pointer active:scale-95 hover:border-temu-gray-light hover:text-temu-black"
-        >
-          Quick View
         </button>
       </div>
 

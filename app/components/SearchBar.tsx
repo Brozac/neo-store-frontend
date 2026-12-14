@@ -116,7 +116,8 @@ export default function SearchBar() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onFocus={() => results.length > 0 && setIsDropdownOpen(true)}
-          placeholder="Search products, brands, and categories..."
+          placeholder="Search products…"
+          enterKeyHint="search"
           className="w-full bg-white/95 text-temu-black border border-white/20 rounded-full py-2.5 sm:py-3 pl-11 pr-24 text-xs sm:text-sm placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-[#5B7EA6] shadow-md transition touch-manipulation"
         />
         
@@ -139,12 +140,18 @@ export default function SearchBar() {
           </button>
         )}
 
-        {/* Submit Button */}
+        {/* Submit Button — UI-3: فالموبايل أيقونة برك (النص كان كيغطي على الـ placeholder)،
+            الديسكتوب كيبقى الزر بالنص */}
         <button
           type="submit"
-          className="absolute right-1 top-1/2 -translate-y-1/2 bg-linear-to-br from-fog-400 to-fog-600 hover:brightness-110 text-white text-xs font-black px-4 sm:px-5 py-2 rounded-full transition cursor-pointer active:scale-95 shadow-md uppercase tracking-wider after:absolute after:-inset-y-2.5 after:-inset-x-1 after:content-['']"
+          aria-label="Search"
+          className="absolute right-1 top-1/2 -translate-y-1/2 bg-linear-to-br from-fog-400 to-fog-600 hover:brightness-110 text-white font-black px-4 py-2 sm:px-5 sm:py-2 rounded-full transition cursor-pointer active:scale-95 shadow-md uppercase tracking-wider after:absolute after:-inset-y-2.5 after:-inset-x-1 after:content-['']"
         >
-          Search
+          <span className="hidden sm:inline">Search</span>
+          <svg className="sm:hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
         </button>
       </form>
 

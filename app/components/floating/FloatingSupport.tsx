@@ -29,9 +29,9 @@ export default function FloatingSupport() {
 
   return (
     <div
-      className="fixed z-[60] flex flex-col items-start gap-2
-                 bottom-[calc(10.5rem+env(safe-area-inset-bottom))] left-3
-                 md:bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:left-5"
+      className="fixed z-[60] flex flex-col items-end gap-2
+                 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] right-3
+                 md:bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:right-5 md:items-start"
       aria-label="Customer Support Channels"
     >
       {/* ── 🟢 WhatsApp — يظهر فقط برقم حقيقي (no fake fallback) ── */}

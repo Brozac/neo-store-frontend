@@ -367,7 +367,7 @@ export default function CategoryClient({ h1Text }: { h1Text?: string | null }) {
               onTouchEnd={() => setTouchedProductId(null)}
             >
               {visible.map((p, i) => (
-                <ProductCard key={p.id} product={p} eager={i < 4} />
+                <ProductCard key={p.id} product={p} eager={i < 4} masonry />
               ))}
             </div>
 
@@ -390,7 +390,7 @@ export default function CategoryClient({ h1Text }: { h1Text?: string | null }) {
 
             {loadingMore && (
               <div className="text-center py-6">
-                <div className="w-6 h-6 border-2 border-[#5F8271] border-t-transparent rounded-full animate-spin mx-auto" />
+                <div className="w-6 h-6 border-2 border-[#5B7EA6] border-t-transparent rounded-full animate-spin mx-auto" />
               </div>
             )}
 
