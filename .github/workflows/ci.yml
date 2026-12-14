@@ -1,0 +1,46 @@
+# ═══════════════════════════════════════════════════════════════════════
+# ci.yml — بوابة البناء (build gate) — DEPLOY-GUARD v1 (2026-12-15)
+# ═══════════════════════════════════════════════════════════════════════
+# علاش: CF Workers Builds كيبني main مباشرة — إلا دوز commit مكسور للـ main،
+# البيلد يفشل فالسحابة والموقع يبقى على النسخة القديمة بصمت. هاد الـ gate
+# كيجري نفس البناء بالضبط (npm run cf:build = CF_SLIM + opennextjs-cloudflare
+# build) على كل PR قبل الدمج — أحمر = ممنوع الدمج (branch protection).
+# push إلى main كيتحقق هو راه — إنذار مبكر إلا تدفع شي حاجة مباشرة.
+# ═══════════════════════════════════════════════════════════════════════
+name: CI build gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build (نفس بناء CF deploy)
+        env:
+          # NEXT_PUBLIC_* كيتبنو فالـ JS وقت البناء — نفس الـ vars تاع deploy.yml
+          NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}
+          NEXT_PUBLIC_META_TEST_EVENT_CODE: ${{ vars.NEXT_PUBLIC_META_TEST_EVENT_CODE }}
+        run: npm run cf:build
