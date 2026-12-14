@@ -19,20 +19,24 @@ export default function Navbar() {
 
   return (
     <header className="sticky top-0 z-50 shadow-[0_1px_0_rgba(51,65,58,0.06),0_8px_24px_-16px_rgba(51,65,58,0.18)]">
-      {/* شريط الإعلانات العلوي — مريمي فاتح يبعث الاطمئنان */}
-      <div className="bg-serene-mint text-temu-green text-center py-2 px-4 text-[11px] sm:text-xs font-bold tracking-wide border-b border-[#5F8271]/10">
+      {/* شريط الإعلانات العلوي — ضباب أزرق فاتح (UI-1: توكن serene-mint كان ناقص
+          فالـ theme → البانر كان شفاف والمحتوى كيبان من ورا) + نص قصير فالموبايل
+          باش ما يلفش على سطرين (UI-1b) */}
+      <div className="bg-serene-mint text-temu-green text-center py-2 px-4 text-[11px] sm:text-xs font-bold tracking-wide border-b border-temu-gray-border-light">
         <div className="max-w-7xl mx-auto flex justify-between sm:justify-center items-center gap-4 sm:gap-8">
-          <span className="flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <GlobeShippingIcon size={14} active />
-            Free Worldwide Express Shipping
+            <span className="sm:hidden">Free Express Shipping</span>
+            <span className="hidden sm:inline">Free Worldwide Express Shipping</span>
           </span>
           <span className="hidden sm:flex items-center gap-1.5">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4.5 12.5H11L9.5 22L19 10H12.5L13 2Z" /></svg>
             100% Satisfaction Guarantee
           </span>
-          <span className="flex items-center gap-1.5">
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
             <LockIcon size={13} active />
-            Bank-Grade Secure Checkout
+            <span className="sm:hidden">Secure Checkout</span>
+            <span className="hidden sm:inline">Bank-Grade Secure Checkout</span>
           </span>
         </div>
       </div>
@@ -91,7 +95,7 @@ export default function Navbar() {
             {/* Shopping Cart — Bag مع قلب Laclarc */}
             <Link
               href="/cart"
-              className="relative p-2.5 bg-serene-mint hover:bg-[#5F8271]/15 rounded-xl transition cursor-pointer active:scale-90 flex items-center justify-center border border-[#5F8271]/15 text-temu-green"
+              className="relative p-2.5 bg-serene-mint hover:bg-[#5B7EA6]/15 rounded-xl transition cursor-pointer active:scale-90 flex items-center justify-center border border-temu-gray-border text-temu-green"
               aria-label="Shopping Cart"
               title="Shopping Cart"
             >

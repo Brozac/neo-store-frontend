@@ -54,7 +54,7 @@ export function UnavailablePanel({ branch, refLabel }: { branch?: BranchId; refL
         </p>
         <Link
           href="/"
-          className="inline-block bg-[#5F8271] hover:bg-[#4E6F60] text-white font-extrabold text-xs uppercase tracking-wider px-6 py-3 rounded-xl transition active:scale-95"
+          className="inline-block bg-[#5B7EA6] hover:bg-[#46648A] text-white font-extrabold text-xs uppercase tracking-wider px-6 py-3 rounded-xl transition active:scale-95"
         >
           Back to the store
         </Link>

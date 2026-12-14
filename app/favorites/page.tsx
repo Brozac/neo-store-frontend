@@ -127,10 +127,11 @@ export default function FavoritesPage() {
             onTouchEnd={() => setTouchedProductId(null)}
           >
             {favoriteProducts.map((product) => (
-              <ProductCard 
-                key={product.id} 
-                product={product} 
-                isTouched={touchedProductId === String(product.id)} 
+              <ProductCard
+                key={product.id}
+                product={product}
+                isTouched={touchedProductId === String(product.id)}
+                masonry
               />
             ))}
           </div>

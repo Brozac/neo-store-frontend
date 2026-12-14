@@ -115,7 +115,8 @@ export default function GlassDock() {
                 className="gdock-item relative flex flex-col items-center justify-center w-14 h-14 rounded-2xl text-temu-gray-text hover:text-temu-black transition-colors cursor-pointer"
                 title={item.label}
               >
-                {/* المؤشر النشط — نقطة تحت الأيقونة */}
+                {/* المؤشر النشط — اللون تاع الأيقونة + السمية (UI-9: النقطة تحيدات
+                    حيت ككانت كتغطي على السمية تحت الأيقونة) */}
                 <span
                   className={`gdock-glyph relative z-10 transition-colors ${
                     isActive ? 'text-temu-orange' : ''
@@ -123,9 +124,11 @@ export default function GlassDock() {
                 >
                   {item.icon}
                 </span>
-                {isActive && (
-                  <span className="absolute bottom-1.5 w-1 h-1 rounded-full bg-temu-orange" />
-                )}
+                <span
+                  className={`gdock-label ${isActive ? 'text-temu-orange' : ''}`}
+                >
+                  {item.label}
+                </span>
 
                 {/* Badge السلة */}
                 {typeof item.badge === 'number' && (
@@ -147,13 +150,27 @@ export default function GlassDock() {
       {/* CSS — فيزياء Bencho (raised cosine magnification) */}
       <style jsx global>{`
         .gdock-glass {
-          background: rgba(255, 255, 255, 0.82);
-          backdrop-filter: blur(20px) saturate(180%);
-          -webkit-backdrop-filter: blur(20px) saturate(180%);
-          border: 1px solid rgba(255, 255, 255, 0.6);
+          background: rgba(255, 255, 255, 0.94);
+          backdrop-filter: blur(24px) saturate(180%);
+          -webkit-backdrop-filter: blur(24px) saturate(180%);
+          border: 1px solid rgba(255, 255, 255, 0.7);
           box-shadow:
-            0 8px 32px rgba(51, 65, 58, 0.12),
-            inset 0 1px 0 rgba(255, 255, 255, 0.8);
+            0 8px 32px rgba(51, 65, 58, 0.16),
+            inset 0 1px 0 rgba(255, 255, 255, 0.85);
+        }
+
+        /* UI-9 — سميات تحت الأيقونات (الموبايل ما فيهش tooltip):
+           Track/Wishlist ما كانوش واضحين برك من الأيقونة */
+        .gdock-label {
+          position: relative;
+          z-index: 10;
+          font-size: 8.5px;
+          font-weight: 700;
+          line-height: 1;
+          margin-top: 2px;
+          letter-spacing: 0.01em;
+          color: inherit;
+          pointer-events: none;
         }
 
         /* 🔥 الفيزياء — raised cosine على المسافة من الماوس */

@@ -434,8 +434,8 @@ function HomeContent() {
                 className="flex flex-col items-center gap-1.5 shrink-0 w-20 group cursor-pointer active:scale-95 transition touch-manipulation"
               >
                 <div className={`relative w-16 h-16 rounded-full overflow-hidden bg-white ring-2 transition-all duration-300
-                                 ${isActive ? 'ring-[#5F8271] shadow-md' : 'ring-transparent group-hover:ring-[#5F8271]/40'}`}>
-                  <span className="absolute inset-0 flex items-center justify-center text-xl font-black text-[#5F8271]/70">
+                                 ${isActive ? 'ring-[#5B7EA6] shadow-md' : 'ring-transparent group-hover:ring-[#5B7EA6]/40'}`}>
+                  <span className="absolute inset-0 flex items-center justify-center text-xl font-black text-[#5B7EA6]/70">
                     {cat.name === 'All' ? '🛍️' : (label?.[0] || '?')}
                   </span>
                   {img && (
@@ -637,7 +637,7 @@ function HomeContent() {
               onTouchEnd={() => setTouchedProductId(null)}
             >
               {gridProducts.map((p, i) => (
-                <ProductCard key={p.id} product={p} eager={i < 4} />
+                <ProductCard key={p.id} product={p} eager={i < 4} masonry />
               ))}
             </div>
           ) : !feed.error ? (

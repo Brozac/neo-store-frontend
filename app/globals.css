@@ -36,6 +36,11 @@
   --color-temu-gray-border-light: #EDF3F8;
   --color-temu-offwhite: #F4F8FB;
 
+  /* ✨ UI-1 — serene-mint كان مستعمل فالـ Navbar/Footer بلا توكن → كلاس بلا
+     CSS (البانر العلوي كان شفاف والمحتوى كيبان من ورا). الاسم بقا (صفر كسر)،
+     القيمة دابا من عائلة الضباب الأزرق تاع الهوية = fog-100 */
+  --color-serene-mint: #DCE9F4;
+
   /* 5. SERENE — مقياس الضباب الأزرق fog (تدرجات الهوية)
      fog-500 = PRIMARY #5B7EA6 · fog-600 = primary-deep #46648A · fog-800 = Ink #2E4057 */
   --color-fog-50: #F4F8FB;
