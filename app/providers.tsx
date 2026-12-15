@@ -19,6 +19,8 @@ import SessionBridge from './components/SessionBridge';
 const ExitIntentPopup = dynamic(() => import('./components/ExitIntentPopup'), { ssr: false });
 const AIChatWidget = dynamic(() => import('./components/AIChatWidget'), { ssr: false });
 const GlassDock = dynamic(() => import('./components/GlassDock'), { ssr: false });
+// ✨ F104 FLY_TO_CART_V2 — أنيميشن "المنتج يطير للسلة" (مستمع أحداث + ستايلات)
+const FlyToCart = dynamic(() => import('./components/FlyToCart'), { ssr: false });
 const FloatingSupport = dynamic(() => import('./components/floating/FloatingSupport'), { ssr: false }); // 🆕 يحتوي WhatsApp + AI FAB
 
 // 🎡 WHEEL_MOUNT_GATE — import dynamic جاهز: ملي تكامل wheel-token يكمل،
@@ -92,6 +94,8 @@ export function Providers({
               {/* <SpinWheel /> */}
               <ExitIntentPopup />
               <GlassDock />
+              {/* ✨ F104 — يستمع على 'laclarc:added-to-cart' وكيطير الصورة للدوك */}
+              <FlyToCart />
             </>
           )}
         </StorefrontVisibilityGate>

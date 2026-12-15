@@ -159,8 +159,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
       ];
     });
 
-    // (بثّ 'laclarc:added-to-cart' محذوف — audit 2026-12-08: المستهم الوحيد
-    //  FlyToCart اتحذف مع الأيتام؛ الإضافة للسلة كتكمّل عادية)
+    // ✨ F104 FLY_TO_CART_V2 — بثّ حدث الطيران (FlyToCart كيسمع عليه):
+    // نقطة عبور وحيدة لكل أزرار الإضافة فالموقع (PDP/ProductCard/FBT/cj-product)
+    try {
+      window.dispatchEvent(
+        new CustomEvent('laclarc:added-to-cart', {
+          detail: { image: product.image_url || product.image || '/placeholder.jpg' },
+        })
+      );
+    } catch {
+      /* بلا window (SSR) — ما مشكل */
+    }
 
     // 🆕 phase-abc — analytics beacon (add_to_cart → STORE_ANALYTICS، بلا DB)
     const pidNum = Number(product?.id);
