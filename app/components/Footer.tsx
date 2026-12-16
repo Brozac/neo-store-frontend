@@ -89,6 +89,7 @@ export default function Footer() {
           <div>
             <h3 className="text-xs font-black uppercase tracking-wider text-temu-black mb-4">Trust &amp; Policies</h3>
             <ul className="space-y-2.5 text-xs text-temu-gray-text font-medium">
+              <li><Link href="/shipping" className="hover:text-temu-green transition">Shipping &amp; Delivery</Link></li>
               {vis('refund') && <li><Link href="/refund" className="hover:text-temu-green transition">Refund &amp; Return Policy</Link></li>}
               {vis('privacy') && <li><Link href="/privacy" className="hover:text-temu-green transition">Privacy Policy (GDPR)</Link></li>}
               {vis('terms') && <li><Link href="/terms" className="hover:text-temu-green transition">Terms of Service</Link></li>}
