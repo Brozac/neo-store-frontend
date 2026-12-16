@@ -1,6 +1,16 @@
 'use client';
 
 import { useEffect, useState, useRef, useMemo } from 'react';
+import type { SyntheticEvent } from 'react';
+
+// F#105 — fallback ديال الصورة الحقيقية فقط: error-bag كيبان غير ملي فشل التحميل (onError)
+// — عمرو ما كان placeholder فالتحميل (F#105 حيدو من Skeleton/Hero)
+const imgFallback = (e: SyntheticEvent<HTMLImageElement>) => {
+  const el = e.currentTarget;
+  if (el.dataset.fbk === '1') return; // حماية من loop إلا error-bag نفسها فشلت
+  el.dataset.fbk = '1';
+  el.src = '/error-bag.png';
+};
 import { flushSync } from 'react-dom'; // F#72 · MWG scoped-component-transitions — مزامنة DOM داخل update callback
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -1190,6 +1200,7 @@ export default function ProductDetailsClient({
                       fetchPriority={idx === 0 ? 'high' : undefined}
                       loading={idx === 0 ? undefined : 'lazy'}
                       decoding="async"
+                      onError={imgFallback}
                       alt={product.title}
                     />
                   </div>
@@ -1416,6 +1427,7 @@ export default function ProductDetailsClient({
                   sizes="(max-width: 768px) 100vw, 50vw"
                   fetchPriority="high"
                   decoding="async"
+                  onError={imgFallback}
                   alt={product.title}
                   className="pd-vt-main w-full h-full object-contain p-3 transition-transform duration-500 group-hover:scale-105"
                 />

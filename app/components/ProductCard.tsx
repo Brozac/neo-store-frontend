@@ -77,6 +77,15 @@ import GlassIcon from '@/components/ui/GlassIcon';
 // ✨ [glasscard] — بانل الزجاج (hover) — component CSS كيتحمّل بعد globals
 import './ProductCardGlass.css';
 
+// F#105 — fallback ديال الصورة الحقيقية فقط: error-bag كيبان غير ملي فشل التحميل (onError)،
+// ما كيتستعملش كصورة افتراضية فالسكيليت/التحميل (البوتات كانت كتشوفو بلاصة المنتج)
+const imgFallback = (e: React.SyntheticEvent<HTMLImageElement>) => {
+  const el = e.currentTarget;
+  if (el.dataset.fbk === '1') return; // حماية من loop إلا error-bag نفسها فشلت
+  el.dataset.fbk = '1';
+  el.src = '/error-bag.png';
+};
+
 interface Product {
   id: string | number;
   title: string;
@@ -320,6 +329,7 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
             alt={product.title || 'Product'}
             loading={eager ? 'eager' : 'lazy'}
             decoding="async"
+            onError={imgFallback}
             className={`${masonry ? 'object-cover' : 'object-contain'} w-full h-full transition-transform duration-500 group-hover:scale-105`}
           />
           {/* GOOGLE-GRID v6 — scrim وعنوان-على-الصورة تحيدو: العنوان ولّى تحت
@@ -517,7 +527,7 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
             <div className="flex gap-3.5">
               {/* نفس imgSrc تاع الكارت — اختيار السواتش كيبان حتى هنا */}
               <div className="w-28 h-28 sm:w-32 sm:h-32 shrink-0 rounded-[16px] overflow-hidden [background:linear-gradient(165deg,#ffffff_0%,var(--color-temu-offwhite)_48%,var(--color-fog-100)_100%)]">
-                <img src={imgSrc} alt={product.title || 'Product'} className="w-full h-full object-contain p-2" />
+                <img src={imgSrc} alt={product.title || 'Product'} onError={imgFallback} className="w-full h-full object-contain p-2" />
               </div>
               <div className="min-w-0 flex-1 pr-7">
                 <h3 className="text-[14px] font-extrabold text-temu-black leading-snug line-clamp-2">
