@@ -26,12 +26,8 @@ export function ProductCardSkeleton({ tall = false }: { tall?: boolean }) {
           tall ? 'aspect-[4/5]' : 'aspect-square'
         } bg-[#F4F7FA] flex items-center justify-center overflow-hidden`}
       >
-        <img
-          src="/error-bag.png"
-          alt=""
-          className="w-28 h-28 object-contain opacity-60 animate-pulse"
-          style={{ mixBlendMode: 'multiply' }}
-        />
+        {/* F#105 — بلا error-bag: shimmer neutral (الصورة الحقيقية كتجي بعد) */}
+        <Sk className="w-28 h-28 rounded-2xl" />
       </div>
       <div className="p-2.5 space-y-2">
         <div className="h-3 w-11/12 bg-slate-200/70 rounded animate-pulse" />
@@ -74,12 +70,8 @@ export function PdpSkeleton() {
       <div className="max-w-7xl mx-auto px-4 pt-6 pb-16 grid lg:grid-cols-2 gap-6">
         <div className="space-y-3">
           <div className="w-full aspect-square rounded-2xl bg-[#F4F7FA] border border-temu-gray-border-light flex items-center justify-center">
-            <img
-              src="/error-bag.png"
-              alt=""
-              className="w-40 h-40 object-contain opacity-60 animate-pulse"
-              style={{ mixBlendMode: 'multiply' }}
-            />
+            {/* F#105 — shimmer بدل الحقيبة */}
+            <Sk className="w-40 h-40 rounded-2xl" />
           </div>
           <div className="flex gap-2">
             {Array.from({ length: 5 }, (_, i) => (
@@ -87,12 +79,7 @@ export function PdpSkeleton() {
                 key={i}
                 className="w-16 sm:w-20 aspect-square rounded-xl bg-[#F4F7FA] border border-temu-gray-border-light flex items-center justify-center"
               >
-                <img
-                  src="/error-bag.png"
-                  alt=""
-                  className="w-8 h-8 object-contain opacity-45 animate-pulse"
-                  style={{ mixBlendMode: 'multiply' }}
-                />
+                <Sk className="w-8 h-8 rounded-lg" />
               </div>
             ))}
           </div>
@@ -159,12 +146,7 @@ export function CartSkeleton({ rows = 3 }: { rows?: number }) {
         {Array.from({ length: rows }, (_, i) => (
           <div key={i} className="flex gap-3 items-center p-3 bg-white rounded-2xl border border-gray-200">
             <div className="w-20 h-20 rounded-xl shrink-0 bg-[#F4F7FA] flex items-center justify-center">
-              <img
-                src="/error-bag.png"
-                alt=""
-                className="w-11 h-11 object-contain opacity-55 animate-pulse"
-                style={{ mixBlendMode: 'multiply' }}
-              />
+              <Sk className="w-11 h-11 rounded-lg" />
             </div>
             <div className="flex-1 min-w-0 space-y-2">
               <Sk className="h-3 w-full" />
@@ -214,12 +196,7 @@ export function TilesSkeleton({ count = 8 }: { count?: number }) {
       {Array.from({ length: count }, (_, i) => (
         <div key={i} aria-hidden="true" className="space-y-2">
           <div className="w-full aspect-square rounded-2xl bg-[#F4F7FA] border border-temu-gray-border-light flex items-center justify-center">
-            <img
-              src="/error-bag.png"
-              alt=""
-              className="w-24 h-24 object-contain opacity-60 animate-pulse"
-              style={{ mixBlendMode: 'multiply' }}
-            />
+            <Sk className="w-24 h-24 rounded-2xl" />
           </div>
           <Sk className="h-3 w-2/3 mx-auto" />
         </div>

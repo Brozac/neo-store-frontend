@@ -255,10 +255,11 @@ export default function HeroSection({ trendingProducts }: HeroSectionProps = {})
                   </Link>
                 ))
               ) : (
-                // 🖼️ أول طلعة (قبل ما توصل الداتا): فرامات باللوگو — نفس الستايل، بلا نص
+                // 🖼️ أول طلعة (قبل ما توصل الداتا): فرامات shimmer بلا صورة
+                // F#105 — error-bag حيّد من التحميل (بوتات كتشوفو) — غير فـ onError الحقيقي
                 [1, 2, 3].map((n) => (
                   <span key={n} className="hero-img is-logo" data-hero={n} aria-hidden="true">
-                    <img src="/error-bag.png" alt="" />
+                    <span className="absolute inset-0 rounded-[18px] bg-slate-200/70 animate-pulse" />
                   </span>
                 ))
               )}
