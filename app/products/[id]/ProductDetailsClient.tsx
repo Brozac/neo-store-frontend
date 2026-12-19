@@ -57,6 +57,20 @@ import './pd.css'; // 📱 Task 17 — SERENE product mockup (mobile) — كلا
 //    DB فيها retail (20.99) والـ variants فيهم كلفة (4.90/6.59). عرض الكلفة للزبون
 //    = تسريب هامش → العرض كيبقى safePrice (DB) والـ checkout Bank-Grade كيما كان.
 //    (variantSellPrice كيتخزن فالمحرك للـ admin/backlog — ما كيتعرضش للزبون أبداً)
+//
+// 🆕 v1.3 [variant-pricing F106 — 2026-12-20] سعر التجزئة لكل فاريانت ═══
+//
+// 🔴 التناقض المبلّغ عليه من المالك (5869/5873/5880): استيراد CJ كيطحّ كل الفاريانتات
+//    فـ colors[] (كيظهروا swatches ألوان) — والموقع عندو سعر واحد للمنتج كامل:
+//    باتري "1PC battery" (كلفة $5.36) كيتبيع بسعر درون كاملة ($134.99). زايد على هادشي:
+//    checkout كان كيطبق floor المعادلة على الفاريانت الغالي — الـ PDP كيقول $54.99
+//    والـ Stripe كيخصم $63.99 (White keyboard: كلوف 36.08 × 1.8 = 63.99).
+// 🆕 الحل: retailPrice صريح داخل variants JSON (كتكتب من الأدمن لكل فاريانت):
+//    · displayPrice = retailPrice تاع الفاريانت المختار (fallback: سعر DB) —
+//      نفس الرقم فالـ PDP والسلة والـ checkout (d1PrepareSecureItems كيحترم retailPrice
+//      على vid مطابق — مصدر الحقيقة واحد، Tenet #1 بقي من D1 حصراً).
+//    · صفحة كتفتح على الفاريانت المرتكز (سعره == سعر DB) — نفس سعر الكارت/الإعلانات.
+//    · بلا retailPrice → السلوك القديم حرفياً (صفر تغيير على باقي الكاطالوگ).
 
 // 🩹 TRUST — LivePurchaseNotification محذوف نهائياً (social-problem وهمي: أسماء/مدن عشوائية)
 // 🆕 Phase 3 — مكونات ما تشافش في أول paint — تُحمّل عند الحاجة فقط
@@ -653,7 +667,7 @@ export default function ProductDetailsClient({
       return [key, ''];
     };
 
-    interface VariantItem { raw: any; vid: string; size: string; price: number | null; }
+    interface VariantItem { raw: any; vid: string; size: string; price: number | null; retail: number | null; }
     interface ColorGroup { name: string; image: string; items: VariantItem[]; sizes: string[]; hex: string | null; }
     const groups: ColorGroup[] = [];
     const byName = new Map<string, ColorGroup>();
@@ -671,7 +685,11 @@ export default function ProductDetailsClient({
         groups.push(g);
       }
       if (!g.image && v?.variantImage) g.image = String(v.variantImage);
-      const item: VariantItem = { raw: v, vid, size, price: v?.variantSellPrice != null ? Number(v.variantSellPrice) : null };
+      // 💰 [variant-pricing F106] retailPrice = سعر التجزئة الصريح (من الأدمن) —
+      //    variantSellPrice بقا كلفة CJ داخلية. retail=null → العرض كيرجع لسعر الـ DB.
+      const retailRaw = v?.retailPrice != null ? Number(v.retailPrice) : null;
+      const retail = retailRaw != null && Number.isFinite(retailRaw) && retailRaw > 0 ? retailRaw : null;
+      const item: VariantItem = { raw: v, vid, size, price: v?.variantSellPrice != null ? Number(v.variantSellPrice) : null, retail };
       g.items.push(item);
       flat.push(item);
       if (size && !g.sizes.includes(size)) g.sizes.push(size);
@@ -814,12 +832,33 @@ export default function ProductDetailsClient({
 
   const safePrice = parsePrice(product.price);
   const safeOriginalPrice = parsePrice(product.original_price);
-  const discountPct = safeOriginalPrice > safePrice
-    ? Math.round(((safeOriginalPrice - safePrice) / safeOriginalPrice) * 100)
+
+  // ═══ 💰 [variant-pricing F106] السعر المعروض = سعر الفاريانت المختار ═══
+  // نفس المصدر اللي كيحسب بيه السيرفر (retailPrice على vid مطابق) — لا فجوة PDP/Stripe.
+  const variantRetail = matchedVariant?.retail ?? null;
+  const displayPrice = variantRetail && variantRetail > 0 ? variantRetail : safePrice;
+  const retailMin = useMemo(() => {
+    const rs = variantEngine.flat.map(it => it.retail).filter((r): r is number => r != null && r > 0);
+    return rs.length > 0 ? Math.min(...rs) : null;
+  }, [variantEngine]);
+  const showFromHint = retailMin != null && retailMin + 0.005 < displayPrice;
+  const discountPct = safeOriginalPrice > displayPrice
+    ? Math.round(((safeOriginalPrice - displayPrice) / safeOriginalPrice) * 100)
     : 0;
 
-  // 💰 [variant-truth] درس اللايف: variantSellPrice = كلفة CJ — العرض للزبون كيبقى سعر الـ DB
-  //    (الـ checkout أصلاً Bank-Grade من prepareSecureItems). الفاريانت الحقيقي = vid صحيح فقط.
+  // 🎯 الافتراضي = الفاريانت المرتكز (سعره == سعر الـ DB) — الصفحة كتفتح على نفس سعر
+  //    الكارت/الإعلانات/JSON-LD، وبعد الاختيار الأسعار الأرخص كتبان بصدق.
+  useEffect(() => {
+    if (selectedColorName) return;
+    const anchor = variantEngine.groups.find(g =>
+      g.items.some(it => it.retail != null && Math.abs(it.retail - parsePrice(product.price)) < 0.01));
+    if (anchor) setSelectedColorName(anchor.name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variantEngine]);
+
+  // 💰 [variant-truth] درس اللايف: variantSellPrice = كلفة CJ — العرض للزبون كيبقى
+  //    displayPrice (retailPrice تاع الفاريانت أو سعر الـ DB) — عمرها ما الكلفة.
+  //    (الـ checkout أصلاً Bank-Grade من d1PrepareSecureItems). الفاريانت الحقيقي = vid صحيح فقط.
 
   // 🩹 P0 مالي: discountedUnitPrice (×0.85/×0.75) محذوف — خصم client-only ما كيتطبقش
   //    فالـ checkout (prepareSecureItems من DB) — تفاصيل فالهيدر. Backlog: qty-tier سيرفر-side.
@@ -841,7 +880,7 @@ export default function ProductDetailsClient({
       id: product.id,
       title: product.title,
       name: product.title,
-      price: safePrice, // 🩹 P0: السعر الحقيقي من DB — السلة والـ checkout كيتلاقاو (Bank-Grade)
+      price: displayPrice, // 💰 [F106] سعر الفاريانت المختار — نفس الحساب سيرفر-side (retailPrice على vid)
       quantity,
       image: mainImageSrc,
       image_url: mainImageSrc,
@@ -1247,8 +1286,9 @@ export default function ProductDetailsClient({
             </div>
 
             <div className="pd-pricerow">
-              <b>${safePrice.toFixed(2)}</b>
-              {safeOriginalPrice > safePrice && (
+              <b>${displayPrice.toFixed(2)}</b>
+              {showFromHint && <span className="pd-from">From ${retailMin!.toFixed(2)}</span>}
+              {safeOriginalPrice > displayPrice && (
                 <>
                   <s>${safeOriginalPrice.toFixed(2)}</s>
                   <span className="pd-off">-{discountPct}%</span>
@@ -1336,7 +1376,7 @@ export default function ProductDetailsClient({
                   id: product.id,
                   title: product.title,
                   name: product.title,
-                  price: safePrice,
+                  price: displayPrice,
                   image: mainImageSrc,
                   color: selectedGroup?.name || selectedColorName || '',
                   size: effectiveSize || '',
@@ -1551,9 +1591,12 @@ export default function ProductDetailsClient({
                 )}
               </div>
 
-              <div className="flex items-baseline gap-3 mb-6">
-                <span className="text-3xl font-black text-temu-error">${safePrice.toFixed(2)}</span>
-                {safeOriginalPrice > safePrice && (
+              <div className="flex items-baseline gap-3 mb-6 flex-wrap">
+                <span className="text-3xl font-black text-temu-error">${displayPrice.toFixed(2)}</span>
+                {showFromHint && (
+                  <span className="text-xs font-bold text-fog-600">From ${retailMin!.toFixed(2)}</span>
+                )}
+                {safeOriginalPrice > displayPrice && (
                   <>
                     <span className="text-lg text-temu-gray-light line-through">${safeOriginalPrice.toFixed(2)}</span>
                     <span className="bg-temu-black text-white text-xs font-black px-2.5 py-1 rounded-temu-sm">{discountPct}% OFF</span>
@@ -1721,7 +1764,7 @@ export default function ProductDetailsClient({
                   id: product.id,
                   title: product.title,
                   name: product.title,
-                  price: safePrice, // 🩹 P0: DB-true — السيرفر هو الحكم (prepareSecureItems)
+                  price: displayPrice, // 💰 [F106] سعر الفاريانت المختار — السيرفر كيحترم retailPrice على vid مطابق
                   image: mainImageSrc,
                   color: selectedGroup?.name || selectedColorName || '',
                   size: effectiveSize || '',
@@ -2209,7 +2252,7 @@ export default function ProductDetailsClient({
           {/* 📱 mockup CTA — المجموع يسار + زر كبير واحد يمين (pd-cta-price من pd.css) */}
           <div className="pd-cta-price md:hidden">
             <small>Total</small>
-            <b>${(safePrice * quantity).toFixed(2)}</b>
+            <b>${(displayPrice * quantity).toFixed(2)}</b>
           </div>
           <button
             type="button"
@@ -2247,8 +2290,8 @@ export default function ProductDetailsClient({
             <div className="min-w-0 pr-1">
               <p className="text-xs font-black text-temu-black truncate">{product.title}</p>
               <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span className="text-sm font-black text-coral-600">${safePrice.toFixed(2)}</span>
-                {safeOriginalPrice > safePrice && (
+                <span className="text-sm font-black text-coral-600">${displayPrice.toFixed(2)}</span>
+                {safeOriginalPrice > displayPrice && (
                   <span className="text-[10px] text-temu-gray-light line-through">${safeOriginalPrice.toFixed(2)}</span>
                 )}
               </div>
@@ -2289,7 +2332,7 @@ export default function ProductDetailsClient({
               }}
               className="flex-1 sm:flex-none bg-linear-to-r from-fog-600 via-fog-500 to-fog-400 text-white font-black text-[13px] uppercase tracking-wide py-3.5 px-5 sm:px-7 rounded-temu-sm shadow-lg shadow-fog-500/40 active:scale-[.97] transition flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
             >
-              <GlassIcon i="zap" size="xs" /> Buy Now • ${(safePrice * quantity).toFixed(2)}
+              <GlassIcon i="zap" size="xs" /> Buy Now • ${(displayPrice * quantity).toFixed(2)}
             </button>
           </div>
 

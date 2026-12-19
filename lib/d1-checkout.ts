@@ -89,12 +89,23 @@ export async function d1PrepareSecureItems(
 
     if (Array.isArray(productVariants) && productVariants.length > 0) {
       const requestedVid = item.vid ? String(item.vid) : null;
-      let matched = requestedVid
+      const exactMatch = requestedVid
         ? productVariants.find((v) => String(v.vid) === requestedVid)
         : undefined;
-      if (!matched) matched = productVariants[0];
+      let matched = exactMatch || productVariants[0];
       safeVid = (matched.vid as string) || null;
-      if (matched.variantSellPrice) {
+      // ═══ 💰 [variant-pricing F106 — 2026-12-20] سعر الفاريانت الصريح ═══
+      // التناقض المبلّغ عليه (5869/5873/5880): كل الفاريانتات (كلوف CJ $2.67 → $76.36)
+      // كانو كيتبيعو كلهم بسعر المنتج الواحد — باتري "1PC battery" كيتخلص سعر درون كاملة.
+      // retailPrice = سعر تجزئة لكل فاريانت مكتوب فـ variants JSON من الأدمن:
+      //   · إلا vid المطلوب طابق فاريانت فيه retailPrice → هو الحكم المطلق،
+      //     بحال تماماً للعرض فـ PDP (displayPrice) — لا فجوة سلة/Stripe (Tenet #1 بقي).
+      //   · بلا retailPrice → السلوك القديم حرفياً: سعر DB + floor ديال المعادلة.
+      //   · vid قديم ما طابق حتى شي فاريانت → سعر DB (ما كتفرضش سعر فاريانت آخر).
+      const explicitRetail = Number(matched.retailPrice);
+      if (exactMatch && Number.isFinite(explicitRetail) && explicitRetail > 0) {
+        finalItemPrice = explicitRetail;
+      } else if (matched.variantSellPrice) {
         const variantCalculated = calculateSellPrice(matched.variantSellPrice);
         if (variantCalculated > finalItemPrice) finalItemPrice = variantCalculated;
       }
