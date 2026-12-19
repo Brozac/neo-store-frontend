@@ -542,7 +542,26 @@ export default function ProductDetailsClient({
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [showVideo, setShowVideo] = useState(false);
   const [quantity, setQuantity] = useState(1);
-  const [selectedColorName, setSelectedColorName] = useState('');   // 🆕 [variant-truth] اسم عائلة اللون (من variantKey) — hex بقى legacy فقط
+  // 🎯 [variant-pricing F106] الافتراضي المرتكز من أول paint (حتى فالـ SSR): الفاريانت
+  //    اللي retailPrice تاعو == سعر الـ DB — الصفحة كتفتح على سعر الكارت/الإعلانات
+  //    (نفس قاعدة anchor effect تحت — هان نحسبوها مبكراً بلا انتظار الـ hydration).
+  //    بلا retailPrice → '' → المحرك كيختار أول مجموعة كيما كان.
+  const [selectedColorName, setSelectedColorName] = useState(() => {
+    try {
+      const parsed = typeof product.variants === 'string' ? JSON.parse(product.variants) : product.variants;
+      if (!Array.isArray(parsed)) return '';
+      const base = Number(product.price) || 0;
+      if (!(base > 0)) return '';
+      for (const v of parsed) {
+        const r = v?.retailPrice != null ? Number(v.retailPrice) : null;
+        if (r != null && Number.isFinite(r) && Math.abs(r - base) < 0.01) {
+          const key = String(v?.variantKey || v?.variantNameEn || '').trim();
+          if (key) return key; // المنتجات بلا مقاسات → variantKey = اسم مجموعة اللون
+        }
+      }
+      return '';
+    } catch { return ''; }
+  });   // 🆕 [variant-truth] اسم عائلة اللون (من variantKey) — hex بقى legacy فقط
   const [selectedSize, setSelectedSize] = useState('');             // 🆕 بلا افتراض 'M' — المحرك كيشتق المقاس الفعلي (effectiveSize)
   const [activeTab, setActiveTab] = useState<TabKey>('details');
   // ⭐ F#103 [reviews-fix] — الـ SSR payload كيتنضّف من الدوبليكونات قبل الحالة
