@@ -29,6 +29,7 @@ import {
   cjFetch,
   fetchCjReviews,
 } from './cf-cj';
+import { applyVariantRetails } from './variant-pricing';
 
 export const BAND_BASE = 1_900_000_000;
 export const BAND_MAX = 1_999_999_999;
@@ -108,13 +109,16 @@ export function parseLinkLines(rawLines: string[], max: number = MAX_PER_REQUEST
 }
 
 // ─── variants slim — نفس VARIANT_KEEP_KEYS تاع الـ CLI (5 مفاتيح، سقف 100) ───
+// [F107] retailPrice (رقم) كيتزاد وقت mapping — ما كيتقراش من CJ
+type SlimVariant = Record<string, string | number>;
+
 const VARIANT_KEEP_KEYS = ['vid', 'variantKey', 'variantImage', 'variantNameEn', 'variantSellPrice'] as const;
 
-function slimVariants(raw: unknown, max = 100): Record<string, string>[] {
-  const out: Record<string, string>[] = [];
+function slimVariants(raw: unknown, max = 100): SlimVariant[] {
+  const out: SlimVariant[] = [];
   for (const item of asArr(raw).slice(0, max)) {
     const rec = asRec(item);
-    const slim: Record<string, string> = {};
+    const slim: Record<string, string | number> = {};
     let kept = 0;
     for (const key of VARIANT_KEEP_KEYS) {
       const v = rec[key];
@@ -220,6 +224,15 @@ export function mapProduct(
   if (!title.trim()) throw new Error('Product has no title');
   if (!imageUrl) throw new Error('Product has no image');
   if (!Number.isFinite(price) || price <= 0) throw new Error('Price could not be computed');
+
+  // 💰 [F107] سعر لكل فاريانت — retailPrice كيتكتب وقت الاستيراد (نفس سياسة
+  // backfill 2026-12-20 حرفياً: k = price/max_cost · ceil99 بأعداد صحيحة ·
+  // أرضية 9.99 · الفاريانت الأغلى = سعر المنتج بالضبط). حارس النقطة العمياء:
+  // إلا خرج حتى فاريانت بلا retailPrice > 0 الاستيراد كيرفض — ما كاين ما كيتزل.
+  applyVariantRetails(variants, price);
+  if (variants.length && variants.some((v) => !(Number(v.retailPrice) > 0))) {
+    throw new Error('Variant retail price could not be computed');
+  }
 
   const row: Record<string, unknown> = {
     title,

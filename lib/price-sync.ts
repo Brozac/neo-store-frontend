@@ -12,6 +12,7 @@
 // ═══════════════════════════════════════════════════════════════════════
 import { cjFetch, calculateSellingPrice } from './cf-cj';
 import { openRwSql, logSystemEvent } from './cron-db';
+import { SQLITE_VARIANT_RETAIL_RECALC } from './variant-pricing';
 
 const BATCH = 200;
 
@@ -137,6 +138,20 @@ export async function syncOneProductFromCj(
      RETURNING id`,
     [newPrice, newOriginal, newStock, id, newPrice, newOriginal, newStock],
   );
+  // 💰 [F107] السعر تبدل فعلاً → معايرة retailPrice لكل الفاريانتات (نفس سياسة
+  // الموقع — anchor = السعر الجديد بالضبط · أرضية 9.99 · ceil99 بأعداد صحيحة).
+  // بلا هادي، تغيير سعر CJ كان كيخلي anchor الفاريانت قديم → التناقض كيرجع.
+  // fail-open: فشل المعايرة ما كيوقفش السينك (السعر الجديد كيبقى مكتوب).
+  if (upd.length > 0) {
+    try {
+      await sql.unsafe(SQLITE_VARIANT_RETAIL_RECALC, [id]);
+    } catch (e) {
+      console.warn(
+        `[price-sync] variant retail recalibration failed for #${id}:`,
+        e instanceof Error ? e.message : e,
+      );
+    }
+  }
   return upd.length > 0;
 }
 
