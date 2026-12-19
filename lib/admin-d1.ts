@@ -12,6 +12,7 @@
 import 'server-only';
 import type { D1DatabaseLike } from './d1';
 import type { ProductPayload } from './admin-product';
+import { SQLITE_VARIANT_RETAIL_RECALC } from './variant-pricing';
 
 type Row = Record<string, unknown>;
 
@@ -253,6 +254,14 @@ export async function adminUpdateProduct(db: D1DatabaseLike, pid: number, p: Pro
     ],
   );
   if (!row) return { ok: false, error: 'not_found' };
+  // 💰 [F107] السعر تبدل من الأدمن → معايرة retailPrice للفاريانتات (نفس سياسة
+  // الموقع — anchor = السعر الجديد · أرضية 9.99). fail-open: فشلها ما كيوقفش
+  // التعديل (المنتج بلا فاريانتات = 0 rows عادي).
+  try {
+    await d1All(db, SQLITE_VARIANT_RETAIL_RECALC, [pid]);
+  } catch {
+    /* fail-open */
+  }
   await d1LogEvent(db, 'ADMIN_UPDATE_PRODUCT', { pid, title: p.title.slice(0, 100) });
   return { ok: true, id: row.id };
 }
