@@ -121,7 +121,18 @@ export async function syncOneProductFromCj(
   const p = (envData?.code === 200 ? envData?.data ?? null : null) as CjQueryProduct | null;
   if (!p || !p.pid) throw new Error('cj_query_empty');
 
-  const pricing = calculateSellingPrice(p.sellPrice, Number(p.productWeight) || 0, null);
+  // 💰 [F108 margin-guard] نفس anchor الاستيراد الجديد: أكبر كلفة بين CJ
+  // sellPrice والفاريانتات — السينك هو اللي كيعاير المنتوجات القديمة، فخاصو
+  // يضمن الهامش على الفاريانت الأغلى حتى هنا.
+  const maxVariantCost = (p.variants ?? []).reduce(
+    (m, v) => Math.max(m, parseMaxNumber(v?.sellPrice)),
+    0,
+  );
+  const pricing = calculateSellingPrice(
+    Math.max(parseMaxNumber(p.sellPrice), maxVariantCost),
+    Number(p.productWeight) || 0,
+    null,
+  );
   const newPrice = pricing.safePrice;
   const newOriginal = pricing.safeOriginalPrice;
   const newStock = computeStock(p.variants, currentStock);
