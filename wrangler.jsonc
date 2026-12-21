@@ -157,6 +157,13 @@
         ],
         // متغيرات البيئة (غير السرّات! السرّات بـ wrangler secret put)
         "vars": {
+                // 💰 سياسة التسعير v3.1 — مثبتة هنا كيما فالكود (defaults):
+                //    الهامش 35% على السعر النهائي · أرضية 9.99 · شحن 5 + 4/كغ.
+                //    نفس المعادلة فـ lib/cf-cj.ts + CLI — بدلها من هنا فقط.
+                "SYNC_TARGET_MARGIN": "0.35",
+                "SYNC_PRICE_FLOOR": "9.99",
+                "SYNC_SHIP_BASE_USD": "5.0",
+                "SYNC_SHIP_PER_KG_USD": "4.0",
                 // الباك يبقى على Render كما هو — الفرونت كيهضر معاه HTTPS
                 "NEXT_PUBLIC_API_URL": "https://laclarc.com",
                 // F110 api-unloop: الـ backend الحقيقي للـ proxy — runtime override
