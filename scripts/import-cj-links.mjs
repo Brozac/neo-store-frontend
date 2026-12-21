@@ -241,7 +241,13 @@ function parseLine(line) {
 function mapProduct(p, { vid, priceOverride }) {
   const variants = slimVariants(p.variants);
   const sel = (vid && variants.find((v) => String(v.vid) === vid)) || variants.find((v) => Number(v.variantSellPrice) > 0) || null;
-  const basePrice = sel ? Number(sel.variantSellPrice) : parseMaxNumber(p.sellPrice);
+  // 💰 [F108 margin-guard] نفس الإصلاح ديال lib/import-cj.ts — anchor = أكبر كلفة
+  const selCost = sel ? Number(sel.variantSellPrice) : 0;
+  const maxVariantCost = variants.reduce(
+    (m, v) => Math.max(m, Number(v.variantSellPrice) || 0),
+    0,
+  );
+  const basePrice = Math.max(parseMaxNumber(p.sellPrice), maxVariantCost, selCost);
   const price = priceOverride ?? calculateSellingPrice(basePrice, parseMaxNumber(p.productWeight));
   // الصور — productImage كيجي أحياناً JSON-array string من CJ (درس حي 2026-12-02:
   // image_url كيتبوظ بلا normalize + parse) — productImage أولاً ثم productImageSet
