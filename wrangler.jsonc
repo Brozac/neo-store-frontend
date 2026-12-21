@@ -164,6 +164,8 @@
                 "SYNC_PRICE_FLOOR": "9.99",
                 "SYNC_SHIP_BASE_USD": "5.0",
                 "SYNC_SHIP_PER_KG_USD": "4.0",
+                // [F109] فشل CJ حاسم ≥ 3 → المنتج يتقصى من سينك الأسعار (صفر نقاط CJ)
+                "SYNC_MAX_FAILS": "3",
                 // الباك يبقى على Render كما هو — الفرونت كيهضر معاه HTTPS
                 "NEXT_PUBLIC_API_URL": "https://laclarc.com",
                 // F110 api-unloop: الـ backend الحقيقي للـ proxy — runtime override
