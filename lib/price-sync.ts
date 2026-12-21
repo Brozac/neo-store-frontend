@@ -10,7 +10,7 @@
 //   · purge: bump نسخة edge-cache مرة واحدة إذا كاين تغيير + zone purge
 //     للـ URLs المتأثرة (≤25 — سقف CF API هو 30)
 // ═══════════════════════════════════════════════════════════════════════
-import { cjFetch, calculateSellingPrice } from './cf-cj';
+import { cjFetch, calculateSellingPrice, parseMaxNumber } from './cf-cj';
 import { openRwSql, logSystemEvent } from './cron-db';
 import { SQLITE_VARIANT_RETAIL_RECALC } from './variant-pricing';
 
