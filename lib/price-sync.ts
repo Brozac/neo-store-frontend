@@ -1,12 +1,17 @@
 // lib/price-sync.ts — phase-abc: تزامن الأسعار/الستوك مع CJ كل 6 ساعات (البند 7b)
 // ═══════════════════════════════════════════════════════════════════════
-// العقد من الـ prompt المعتمد: runDailyPriceSync(25) — دورة عادلة بلا random():
-//   · الدفعة: ORDER BY updated_at ASC NULLS FIRST LIMIT 25 — الأقدم كيأول
-//     (عدالة دوران — 100 منتج/يوم → الكاطوگ كيتدور تدريجياً)
+// العقد من الـ prompt المعتمد: runDailyPriceSync(batch) — دورة عادلة بلا random():
+//   · الدفعة: ORDER BY synced_at ASC LIMIT batch — الأقدم كيأول
+//     (عدالة دوران → الكاطوگ كيتدور تدريجياً)
 //   · الحماية من الـ dead tuples: UPDATE فقط WHERE
-//     price IS DISTINCT FROM $new OR stock_status IS DISTINCT FROM $new
-//     (لا كتابة إلا قيمة تغيرت فعلاً — Postgres ما كيفتحش صفوف ميتة بلا سبب)
-//   · updated_at = now() عند التغير فقط — الدفعة القادمة كتلف على غيرهم
+//     price IS NOT $new OR stock_status IS NOT $new (null-safe، بلا كتابة بلا تغيير)
+//   · updated_at = now() عند التغير فقط — دلالة "آخر تعديل فعلي" كتبقى صافية
+//   · [F109] synced_at = كيرسور الدوران (كيتحرك فكل محاولة — نجاح ولا فشل ولا
+//     بلا تغيير) — قبل هاد الإصلاح الطابور كان واقف على المنتوجات الميتين عند
+//     CJ (1602002 removed from shelves): cjFailures=198/200 فكل دورة.
+//   · [F109] sync_fail_count — عداد فشل CJ حاسم (كود envelope، ماشي شبكة/QPS/
+//     نقط)؛ ≥ SYNC_MAX_FAILS (default 3) → يتقصى من الدفعات (صفر نقاط CJ).
+//     أي نجاح لاحق (سينك ولا visit-refresh) كيرجعو للطابور (العداد → 0).
 //   · purge: bump نسخة edge-cache مرة واحدة إذا كاين تغيير + zone purge
 //     للـ URLs المتأثرة (≤25 — سقف CF API هو 30)
 // ═══════════════════════════════════════════════════════════════════════
@@ -22,6 +27,8 @@ export interface PriceSyncResult {
   updated: number;
   cachePurged: boolean;
   ms: number;
+  /** [F109] عدد المنتجات المقصيين (فشل CJ حاسم ≥ SYNC_MAX_FAILS) */
+  deadSkipped?: number;
   error?: string;
 }
 
@@ -119,7 +126,15 @@ export async function syncOneProductFromCj(
   const res = await cjFetch('/product/query', { query: { pid } });
   const envData = res.data;
   const p = (envData?.code === 200 ? envData?.data ?? null : null) as CjQueryProduct | null;
-  if (!p || !p.pid) throw new Error('cj_query_empty');
+  if (!p || !p.pid) {
+    // [F109] نحافظو على كود CJ الحقيقي فالخطأ — السينك كيميّز بيه المنتج الميت
+    // (1602002 removed from shelves... = فشل حاسم) على الأعطال المؤقتة
+    // (QPS 429 / 1600200 / نقط سالتين / شبكة = بلا عداد)
+    const code = typeof envData?.code === 'number' ? envData.code : null;
+    const err: Error & { cjCode?: number | null } = new Error(`cj_query_empty code=${code}`);
+    err.cjCode = code;
+    throw err;
+  }
 
   // 💰 [F108 margin-guard] نفس anchor الاستيراد الجديد: أكبر كلفة بين CJ
   // sellPrice والفاريانتات — السينك هو اللي كيعاير المنتوجات القديمة، فخاصو
@@ -138,16 +153,18 @@ export async function syncOneProductFromCj(
   const newStock = computeStock(p.variants, currentStock);
 
   // الكتابة الذرية المشروطة — القيم لم تتحرك = صفر كتابة = صفر dead tuples
-  // SQLite: IS DISTINCT FROM مدعوم؛ الصيغة هنا IS NOT (null-safe) + تكرار البارامات
+  // SQLite: IS DISTINCT FROM مدعوم؛ الصيغة هنا IS NOT (null-safe) — كل $N مرة وحدة
+  // [F109] synced_at كيتحرك مع الكتابة + عداد الفشل كيرجع 0 (المنتج عاش)
   const upd = await sql.unsafe(
     `UPDATE products
-     SET price = $1, original_price = $2, stock_status = $3, updated_at = now()
+     SET price = $1, original_price = $2, stock_status = $3, updated_at = now(),
+         synced_at = now(), sync_fail_count = 0
      WHERE id = $4
        AND (price IS NOT $1
             OR original_price IS NOT $2
             OR stock_status IS NOT $3)
      RETURNING id`,
-    [newPrice, newOriginal, newStock, id, newPrice, newOriginal, newStock],
+    [newPrice, newOriginal, newStock, id],
   );
   // 💰 [F107] السعر تبدل فعلاً → معايرة retailPrice لكل الفاريانتات (نفس سياسة
   // الموقع — anchor = السعر الجديد بالضبط · أرضية 9.99 · ceil99 بأعداد صحيحة).
@@ -162,6 +179,12 @@ export async function syncOneProductFromCj(
         e instanceof Error ? e.message : e,
       );
     }
+  } else {
+    // [F109] بلا تغيير → غير الكيرسور كيتحرك باش المنتج يخرج من راس الطابور
+    // ويدور الكاطوگ كامل قبل ما يتعاود — updated_at ما كيتلمسش (fail-open).
+    await sql
+      .unsafe(`UPDATE products SET synced_at = now() WHERE id = $1`, [id])
+      .catch(() => {});
   }
   return upd.length > 0;
 }
@@ -223,12 +246,18 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
   if (!sql) return { ...base, ms: Date.now() - t0, error: 'rw_unavailable' };
 
   try {
-    // 1) الدفعة — دورة عادلة: الأقدم تحديثاً كيأول
+    // 1) الدفعة — دورة عادلة على الكيرسور synced_at (NULL = جديد/ما تزال ما تسينكاش → أول)
+    //    [F109] المنتجات الميتين حاسماً (≥ SYNC_MAX_FAILS) يتقصاو — صفر نقاط CJ عليهم
+    const maxFails = Math.max(
+      1,
+      parseInt(String(process.env.SYNC_MAX_FAILS ?? ''), 10) || 3,
+    );
     const rows = await sql.unsafe(
       `SELECT id, cj_product_id, price, original_price, stock_status
        FROM products
        WHERE cj_product_id IS NOT NULL AND cj_product_id <> ''
-       ORDER BY updated_at ASC NULLS FIRST
+         AND COALESCE(sync_fail_count, 0) < ${maxFails}
+       ORDER BY synced_at ASC
        LIMIT ${Math.max(1, Math.floor(batchSize) || BATCH)}`,
     );
     if (rows.length === 0) {
@@ -254,6 +283,22 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
           `[price-sync] product #${id} (${pid}) failed:`,
           e instanceof Error ? e.message : e,
         );
+        // [F109] الكيرسور كيتحرك فكل فشل — الطابور عمرو ما يتوقف على منتج واحد.
+        // العداد كيزيد غير على فشل CJ حاسم (كود envelope ≠ QPS/نقط/شبكة):
+        // المنتج الميت (1602002...) يجمع ≥ SYNC_MAX_FAILS ويتقصى من الدفعات.
+        // رجوعه أوتوماتيكي: أي نجاح لاحق كيعاود sync_fail_count = 0.
+        const code = (e as { cjCode?: number | null } | null)?.cjCode ?? null;
+        const transient = code === null || code === 429 || code === 1600200;
+        try {
+          await sql.unsafe(
+            transient
+              ? `UPDATE products SET synced_at = now() WHERE id = $1`
+              : `UPDATE products SET synced_at = now(), sync_fail_count = COALESCE(sync_fail_count, 0) + 1 WHERE id = $1`,
+            [id],
+          );
+        } catch {
+          /* fail-open — فشل الدوران ما كيوقّفش باقي الدفعة */
+        }
       }
     }
 
@@ -274,10 +319,23 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
         mvErr instanceof Error ? mvErr.message : String(mvErr));
     }
 
+    // [F109] مراقبة — شحال من منتج مقصي دابا (ميت حاسماً عند CJ)
+    let deadSkipped = 0;
+    try {
+      const dRow = await sql.unsafe(
+        `SELECT COUNT(*) AS n FROM products
+         WHERE cj_product_id IS NOT NULL AND cj_product_id <> ''
+           AND COALESCE(sync_fail_count, 0) >= ${maxFails}`,
+      );
+      deadSkipped = Number(dRow[0]?.n ?? 0) || 0;
+    } catch {
+      /* fail-open */
+    }
+
     await logSystemEvent(
       sql,
       'PRICE_SYNC_DONE',
-      { checked, updated: changedIds.length, changedIds: changedIds.slice(0, 25), cjFailures, cachePurged },
+      { checked, updated: changedIds.length, changedIds: changedIds.slice(0, 25), cjFailures, cachePurged, deadSkipped, maxFails },
       'info',
     );
     return {
@@ -285,6 +343,7 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
       checked,
       updated: changedIds.length,
       cachePurged,
+      deadSkipped,
       ms: Date.now() - t0,
     };
   } catch (e) {
