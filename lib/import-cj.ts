@@ -185,7 +185,17 @@ export function mapProduct(
     (opts.vid && variants.find((v) => String(v.vid) === opts.vid)) ||
     variants.find((v) => Number(v.variantSellPrice) > 0) ||
     null;
-  const basePrice = sel ? Number(sel.variantSellPrice) : parseMaxNumber(p.sellPrice);
+  // 💰 [F108 margin-guard] anchor التسعير = أكبر كلفة (نفس anchor price-sync وCJ
+  // sellPrice range). قبل هاد الإصلاح الاستيراد كان كيحسب السعر من الفاريانت
+  // المختار (غالباً الأرخص) — الفاريانت الأغلى كان يطلع retail = سعر المنتج
+  // أقل من كلفته (خسارة مضمونة عند بيعه — 250 حالة حية، أسوأها كلفة $408 بسعر
+  // $9.99). Math.max هنا كيضمن الهامش على كل الفاريانتات.
+  const selCost = sel ? Number(sel.variantSellPrice) : 0;
+  const maxVariantCost = variants.reduce(
+    (m, v) => Math.max(m, Number(v.variantSellPrice) || 0),
+    0,
+  );
+  const basePrice = Math.max(parseMaxNumber(p.sellPrice), maxVariantCost, selCost);
   const weightGrams = parseMaxNumber(p.productWeight);
   const price = opts.priceOverride ?? calculateSellingPrice(basePrice, weightGrams).safePrice;
   // الصور — normalizeUrl (http فقط) + parseJsonArray (productImage كيجي أحياناً
