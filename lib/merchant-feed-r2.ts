@@ -154,11 +154,17 @@ function googleCategory(category: string): string | null {
 // ─── GOOGLE-TRUST: تنظيف العناوين الترويجية (Misrepresentation signal) ───
 // كنحيّد غير الكلمات الترويجية المستقلة — "Hot Air Blower" كيبقى (غير
 // hot selling/hot sale كيمشيو)، و"for women" واصفة مشروعة كتبقى.
+// [-\s]* بدل \s+ فالعبارة المركبة: كيعقل حتى "New-arrival" و"Sweaternew
+// Arrival" (لصق/بشرطة — شواهد حية: ×3 من 60,421). بلا \b يسار فالعبارة
+// المركبة باش يدخل للّصق؛ \b يسار محافظ فالكلمات المستقلة (wholesaler
+// ما كيتفسخش).
 function cleanTitle(raw: string): string {
   return String(raw ?? '')
-    .replace(/hot\s*sell(ing|er)?s?\b/gi, ' ')
-    .replace(/hot\s*sales?\b/gi, ' ')
-    .replace(/\b(best\s*sell(ing|er)s?|new\s+arrivals?|clearance|wholesale)\b/gi, ' ')
+    .replace(/hot[-\s]*sell(ing|er)?s?/gi, ' ')
+    .replace(/hot[-\s]*sales?/gi, ' ')
+    .replace(/best[-\s]*sell(ing|er)?s?/gi, ' ')
+    .replace(/new[-\s]*arrivals?/gi, ' ')
+    .replace(/\b(clearance|wholesale)\b/gi, ' ')
     .replace(/\bsales?\b/gi, ' ')
     .replace(/\bdeals?\b/gi, ' ')
     .replace(/\bdiscount(ed|s)?\b/gi, ' ')
