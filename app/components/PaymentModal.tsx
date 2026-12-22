@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from '../context/CartContext';
 import { getStoredUtm } from './UtmTracker'; // ✨ استيراد دالة التتبع
 import GlassIcon from '@/components/ui/GlassIcon';
+import CryptoCoinsIcon from '@/components/ui/CryptoCoinsIcon'; // [coin-trio-v1] ثلاثية USDT/USDC/BTC بدل الجوهرة
 import { isZipRequired, isStateRequired, ZIP_PATTERN } from '@/lib/geo-rules'; // CJ-aligned: zip/state إجباريين حسب البلد
 
 interface PaymentModalProps {
@@ -306,8 +307,8 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
                     className="relative w-full flex items-center justify-between p-4 border-2 border-maroccan-tea-500 bg-maroccan-tea-50/60 rounded-temu-sm hover:border-maroccan-tea-600 transition cursor-pointer active:scale-95 text-left shadow-sm"
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 bg-maroccan-tea-500/15 text-maroccan-tea-600 rounded-xl flex items-center justify-center font-black text-base">
-                        <GlassIcon ch="💎" size="xs" />
+                      <div className="w-10 h-10 bg-maroccan-tea-500/15 rounded-xl flex items-center justify-center">
+                        <CryptoCoinsIcon coin={15} />
                       </div>
                       <div>
                         <span className="font-extrabold text-temu-black text-sm block">
@@ -380,8 +381,8 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
             >
               &larr; Back to Payment Gateways
             </button>
-            <div className="flex items-center gap-2 mb-2">
-              <span className="text-2xl">💎</span>
+            <div className="flex items-center gap-2.5 mb-2">
+              <CryptoCoinsIcon coin={26} />
               <div>
                 <h2 className="text-lg font-black text-temu-black">Pay with Crypto</h2>
                 <p className="text-[11px] text-temu-gray-light">Shipping details — we deliver worldwide</p>
