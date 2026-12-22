@@ -25,7 +25,12 @@ const SITE_URL = (
 ).replace(/\/+$/, '');
 
 // نفس القيم الحقيقية لي كانو live (صفر تغيير فالمحتوى — غير المكان)
-// 🔒 sameAs خاوي عمداً: ما كايناش حسابات اجتماعية رسمية موثقة — قاعدة الصدق DRS
+// 🆔 GOOGLE-TRUST (2026-12-22): sameAs + contactPoint — Google Merchant Center
+//    كيقلب على هوية واضحة للتاجر (Misrepresentation review acc 5901114827).
+//    sameAs = صفحة الفيسبوك الرسمية (profile.php?id= — مفتوحة 200 ✓ حياً)
+//    contactPoint = إيميل الدعم الحقيقي (نفسو فالفوتر + صفحة /contact).
+//    كل القيم حقيقية ومتحقق منها — قاعدة الصدق DRS محفوظة.
+const FB_PAGE_URL = 'https://www.facebook.com/profile.php?id=122127759387451087';
 const jsonLd = {
   '@context': 'https://schema.org',
   '@graph': [
@@ -36,6 +41,13 @@ const jsonLd = {
       logo: `${SITE_URL}/icon-512.png`,
       description:
         'Curated lifestyle gear, electric grooming innovations, and daily essentials with free worldwide delivery.',
+      sameAs: [FB_PAGE_URL],
+      contactPoint: {
+        '@type': 'ContactPoint',
+        contactType: 'customer support',
+        email: 'support@laclarc.com',
+        availableLanguage: ['English', 'French', 'Arabic'],
+      },
     },
     {
       '@type': 'WebSite',

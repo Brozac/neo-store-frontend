@@ -20,6 +20,11 @@ export async function GET() {
     { url: `${SITE_URL}/all-products`, priority: '0.9', freq: 'daily', on: b['all-products'] !== false },
     { url: `${SITE_URL}/categories`, priority: '0.8', freq: 'weekly', on: b['categories'] !== false },
     { url: `${SITE_URL}/track-order`, priority: '0.7', freq: 'monthly', on: b['track-order'] !== false },
+    // 🆔 GOOGLE-TRUST — هوية التاجر: About + Contact قابلين للفهرسة
+    //    (صفحات السياسات ما كيفوتش بـ branch-gate — b غير BranchIds)
+    { url: `${SITE_URL}/about`, priority: '0.6', freq: 'monthly', on: true },
+    { url: `${SITE_URL}/contact`, priority: '0.6', freq: 'monthly', on: true },
+    { url: `${SITE_URL}/shipping`, priority: '0.4', freq: 'yearly', on: true },
     { url: `${SITE_URL}/privacy`, priority: '0.4', freq: 'yearly', on: b['privacy'] !== false },
     { url: `${SITE_URL}/terms`, priority: '0.4', freq: 'yearly', on: b['terms'] !== false },
     { url: `${SITE_URL}/refund`, priority: '0.4', freq: 'yearly', on: b['refund'] !== false },
@@ -27,7 +32,7 @@ export async function GET() {
 
   // 🩹 SECTION 5 — lastmod مثبت: كان new Date() فكل طلب = lastmod وهمي كيتبدل يومياً،
   //    وجوجل كيوقف الثقة فالتواريخ اللي كتزور دائماً. بدّل يدوياً ملي كيتبدل المحتوى فعلاً.
-  const now = '2026-10-19T00:00:00.000Z';
+  const now = '2026-12-22T00:00:00.000Z';
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">

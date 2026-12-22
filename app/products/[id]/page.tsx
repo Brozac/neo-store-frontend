@@ -273,6 +273,9 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         image: productImages,
         description: cleanDesc,
         sku: `LACLARC-${product.id}`,
+        // 🆔 GOOGLE-TRUST — brand متسق مع الفيد (g:brand=Generic): منتجات
+        //    غير موسومة → "Generic" هي القيمة الرسمية ديال Google.
+        brand: { '@type': 'Brand', name: 'Generic' },
         offers: {
           '@type': 'Offer',
           priceCurrency: 'USD',
