@@ -44,10 +44,16 @@
         "observability": {
                 "enabled": true,
         },
-        // Workers Cache: CF كيفحص الكاش قبل ما يجري الـ Worker
-        //    صفحات ISR (s-maxage=86400) كتخدم من الحافة — HIT = صفر تنفيذ Worker
+        // F110b (2026-12-22) — cache.enabled=false — مؤكد حياً بعد ديبلوى F110:
+        //    هاد الطبقة كتفحص الكاش *قبل* الـ Worker بمفتاح بلا __cv → أول رد بعد كل
+        //    ديبلوى كيتكاشا max-age=86400 (نهار كامل) وكتخدم قبل أي purge ولا bump
+        //    ديال edgecache:catalog_version → الصفحات المبدلة تبقى قديمة حتى 24h
+        //    (دليل حي: الجسم تاع / مجمد من 14:48 رغم 3 purge_everything + URL purge
+        //    + dev mode — حتى RSC/كوكي كانو كيخدمو نفس النسخة القديمة).
+        //    الكاش الداخلي cpu-diet v2 (lib/worker-html-cache.ts — مفاتيح __cv
+        //    + سقف TTL يومي + stale pool) هو اللي كيعوضها من 8/12.
         "cache": {
-                "enabled": true,
+                "enabled": false,
         },
         // ops-fix (2026-11-24) — سقف CPU للـ Worker:
         //    الافتراضي 30s قتل feeds cron في 03:00 UTC (exceededCpu بعد 3m25s wall
