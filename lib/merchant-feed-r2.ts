@@ -21,6 +21,20 @@
 //    شواهد D1 (live): 60,410 in-stock · 60,372 بثمن سليم · صفر بلا صورة ·
 //    D1.price = USD (مطابق للموقع).
 // ═══════════════════════════════════════════════════════════════════════
+// 🚨 GOOGLE-TRUST FIX (2026-12-22 — جذر Misrepresentation فـ Merchant Center
+//    acc 5901114827): الفيد كان بلا g:brand وبلا g:google_product_category —
+//    مع identifier_exists=no، Google كيحسب "Missing brand" على الكتالوج كامل
+//    + منتجات مجهولة الهوية = إشارة Misrepresentation. الإصلاح:
+//    · g:brand = "Generic" — القيمة الرسمية ديال Google للمنتجات غير الموسومة
+//      (الإدعاء بالاسم ديال المتجر كان غادي يبان كـ misleading بنفسو).
+//    · g:google_product_category = مسارات رسمية من taxonomy ديال Google
+//      (prefix matching على الفئة الأولى + حالات خاصة) — ناقص؟ كيتفوت خاوي
+//      (الخاصية اختيارية — بلا قيمة خاطئة أحسن من قيمة خاطئة).
+//    · تنظيف العناوين الترويجية (hot selling / sale / wholesale / سنوات /
+//      % OFF / emoji) — Google كيحسب "unsupported promises & promotional text"
+//      فالعناوين إشارة Misrepresentation مباشرة. الفحص الحي: hot×777،
+//      sale×451، wholesale×253، سنوات×329 فالعناوين.
+//
 // 🚨 ops-fix (2026-11-25) — الجذر الحقيقي توصلنا بيه بعد forensics:
 //    1) KEYSET OVERLAP BUG: continuation = MIN(id) ماشي MAX (99.98% overlap).
 //    2) exceededCpu → limits.cpu_ms=300000 (wrangler.jsonc).
@@ -104,11 +118,67 @@ interface FeedRow {
   category: string;
 }
 
+// ─── GOOGLE-TRUST: مسارات رسمية من taxonomy ديال Google (text form) ───
+// كيتطابق على أول segment ديال category (CJ path: l1/l2/l3) — محافظ:
+// إلا الفئة ما معروفةش → يرجع null وكيتفوت الوسم (أحسن من قيمة خاطئة).
+const GPC_BY_TOP: Record<string, string> = {
+  'sports-and-outdoors': 'Sporting Goods',
+  'home-garden-and-furniture': 'Home & Garden',
+  'home-improvement': 'Home & Garden',
+  'automobiles-and-motorcycles': 'Vehicles & Parts',
+  'consumer-electronics': 'Electronics',
+  'computer-and-office': 'Electronics',
+  'phones-and-accessories': 'Electronics',
+  'health-beauty-and-hair': 'Health & Beauty',
+  'women-s-clothing': 'Apparel & Accessories > Clothing',
+  'men-s-clothing': 'Apparel & Accessories > Clothing',
+  'jewelry-and-watches': 'Apparel & Accessories > Jewelry',
+  'pet-supplies': 'Animals & Pet Supplies',
+  'toys-kids-and-babies': 'Toys & Games',
+  'bags-and-shoes': 'Apparel & Accessories > Shoes',
+};
+
+function googleCategory(category: string): string | null {
+  const segs = String(category ?? '').split('/').filter(Boolean);
+  if (segs.length === 0) return null;
+  const top = segs[0];
+  const second = segs[1] || '';
+  // حالات خاصة على المستوى الثاني (أدق من الافتراضي)
+  if (top === 'bags-and-shoes' && /bags|luggage/.test(second)) return 'Luggage & Bags';
+  if (top === 'sports-and-outdoors' && /sneakers|shoes/.test(second)) return 'Apparel & Accessories > Shoes';
+  if (top === 'toys-kids-and-babies' && /clothing/.test(second)) return 'Apparel & Accessories > Clothing';
+  if (top === 'home-garden-and-furniture' && /musical/.test(second)) return 'Musical Instruments';
+  return GPC_BY_TOP[top] ?? null;
+}
+
+// ─── GOOGLE-TRUST: تنظيف العناوين الترويجية (Misrepresentation signal) ───
+// كنحيّد غير الكلمات الترويجية المستقلة — "Hot Air Blower" كيبقى (غير
+// hot selling/hot sale كيمشيو)، و"for women" واصفة مشروعة كتبقى.
+function cleanTitle(raw: string): string {
+  return String(raw ?? '')
+    .replace(/hot\s*sell(ing|er)?s?\b/gi, ' ')
+    .replace(/hot\s*sales?\b/gi, ' ')
+    .replace(/\b(best\s*sell(ing|er)s?|new\s+arrivals?|clearance|wholesale)\b/gi, ' ')
+    .replace(/\bsales?\b/gi, ' ')
+    .replace(/\bdeals?\b/gi, ' ')
+    .replace(/\bdiscount(ed|s)?\b/gi, ' ')
+    .replace(/\b20(1[2-9]|2[0-9])\b/g, ' ')
+    .replace(/\d+\s*%\s*off/gi, ' ')
+    .replace(/[\p{Extended_Pictographic}\u2190-\u2BFF\uFE0F]/gu, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s*[-–—|,;:]+\s*$/, '')
+    .replace(/^\s*[-–—|,;:]+/, '')
+    .trim();
+}
+
 function buildItem(r: FeedRow): string {
-  const title = String(r.title ?? '').slice(0, 150);
+  // GOOGLE-TRUST: العنوان نقي أولاً — fallback للخام إلا التنظيف خوى
+  const rawTitle = String(r.title ?? '');
+  const title = (cleanTitle(rawTitle) || rawTitle).slice(0, 150);
   const desc = stripHtml(String(r.description ?? '')).slice(0, 5000) || title;
   const price = Number(r.price);
   const id = String(r.id);
+  const gpc = googleCategory(String(r.category ?? ''));
   return (
     '<item>' +
     '<g:id>' + id + '</g:id>' +
@@ -119,8 +189,12 @@ function buildItem(r: FeedRow): string {
     '<g:price>' + price.toFixed(2) + ' USD</g:price>' +
     '<g:condition>new</g:condition>' +
     '<g:availability>in stock</g:availability>' +
+    // GOOGLE-TRUST: "Generic" = القيمة الرسمية ديال Google للمنتجات بلا علامة
+    // تجارية (مع identifier_exists=no). إدعاء براند آخر = misleading بنفسو.
+    '<g:brand>Generic</g:brand>' +
     '<g:identifier_exists>no</g:identifier_exists>' +
     '<g:product_type>' + xmlEsc(String(r.category ?? 'other')) + '</g:product_type>' +
+    (gpc ? '<g:google_product_category>' + xmlEsc(gpc) + '</g:google_product_category>' : '') +
     '<g:item_group_id>' + id + '</g:item_group_id>' +
     '</item>'
   );
