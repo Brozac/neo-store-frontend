@@ -52,6 +52,18 @@ const HOME_PRICE_BANDS: { value: PriceRangeOption; label: string }[] = [
   { value: 'above35', label: 'Over $35' },
 ];
 
+// F110 — خريطة أسماء العرض القصيرة تاع الريل (العرض برك — الفلترة/المطابقة كتبقى على cat.name الكاملة).
+// الفئات الطويلة ديال CJ كانت كتغلف فسطور صغار وكتعطب تماثل الريل فالموبايل.
+const RAIL_SHORT: Record<string, string> = {
+  'Automobiles & Motorcycles': 'Auto & Moto',
+  'Consumer Electronics': 'Electronics',
+  'Health, Beauty & Hair': 'Beauty & Health',
+  'Home, Garden & Furniture': 'Home & Garden',
+  'Phones & Accessories': 'Phones',
+  'Toys, Kids & Babies': 'Kids & Toys',
+  'Computer & Office': 'Computers',
+};
+
 /** واش المنتج داخل في نطاق السعر تاع الهوم — FIX-ZERO: بلا سعر = بلا وعد زائف */
 function homePassesPrice(p: { price?: unknown }, band: PriceRangeOption): boolean {
   const price = Number(p?.price) || 0;
@@ -420,7 +432,9 @@ function HomeContent() {
             .filter((cat) => cat.slug === 'all' || !isCategoryHidden(cat.slug, hiddenCats)) // 👁️ F#93
             .map((cat) => {
             const isActive = activeCategory === cat.name;
-            const label = cat.name === 'Shavers' ? 'Electric Grooming' : cat.name;
+            // F110 — أسماء عرض قصيرة فالريل (العرض برك — الفلترة كتبقى على cat.name الكاملة).
+            // الأسماء الطويلة ("Automobiles & Motorcycles") كانت كتغلف 2-3 سطور صغار وكتعطب شكل الريل.
+            const label = RAIL_SHORT[cat.name] || (cat.name === 'Shavers' ? 'Electric Grooming' : cat.name);
             const img = cat.image_url ? IMG.thumb(cat.image_url) : null;
             return (
               <button
@@ -435,8 +449,17 @@ function HomeContent() {
               >
                 <div className={`relative w-16 h-16 rounded-full overflow-hidden bg-white ring-2 transition-all duration-300
                                  ${isActive ? 'ring-[#5B7EA6] shadow-md' : 'ring-transparent group-hover:ring-[#5B7EA6]/40'}`}>
-                  <span className="absolute inset-0 flex items-center justify-center text-xl font-black text-[#5B7EA6]/70">
-                    {cat.name === 'All' ? '🛍️' : (label?.[0] || '?')}
+                  <span className="absolute inset-0 flex items-center justify-center text-[#5B7EA6]/70">
+                    {cat.name === 'All' ? (
+                      // F110 — SVG نظيف بلاصة الإيموجي 🛍️ اللي كان كيبان معطوب فبعض الأجهزة
+                      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
+                        <line x1="3" y1="6" x2="21" y2="6"></line>
+                        <path d="M16 10a4 4 0 0 1-8 0"></path>
+                      </svg>
+                    ) : (
+                      <span className="text-xl font-black">{label?.[0] || '?'}</span>
+                    )}
                   </span>
                   {img && (
                     <img

@@ -276,24 +276,26 @@ export default function ShoppableReels() {
 
   return (
     <section className="my-10 w-full">
-      {/* Header */}
-      <div className="flex justify-between items-center mb-4 px-2">
-        <div className="flex items-center gap-2">
-          <span className="text-xl animate-pulse"><GlassIcon ch="🎬" size="xs" /></span>
-          <div>
-            <h2 className="text-lg sm:text-xl font-black text-gray-900 tracking-tight">
+      {/* Header — F110: فالموبايل كانت العنوان + جوج بيلز كيتضغطو فسطر واحد وكيغلفو بقبح.
+          دابا: flex-wrap + min-w-0 (العنوان ديما سطر واحد)، و"Tap to Watch" مخبية فالموبايل
+          (البطاقات راسهم عناصر تفاعلية فيها زر ▶ — البيلل زايدة فالشاشات الصغيرة). */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-4 px-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xl shrink-0"><GlassIcon ch="🎬" size="xs" /></span>
+          <div className="min-w-0">
+            <h2 className="text-lg sm:text-xl font-black text-gray-900 tracking-tight whitespace-nowrap">
               Watch & Shop <span className="text-[#7FA1C4]">&bull; Reels</span>
             </h2>
-            <p className="text-xs text-gray-500">See trending innovations tested live in action</p>
+            <p className="text-xs text-gray-500 leading-snug">See trending innovations tested live in action</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           {totalReels > 0 && (
             <span className="text-xs font-bold text-[#5B7EA6] bg-fog-50 px-3 py-1 rounded-full border border-fog-100">
               {totalReels} reels
             </span>
           )}
-          <span className="text-xs font-bold text-[#5B7EA6] uppercase tracking-wider bg-fog-50 px-3 py-1 rounded-full border border-fog-100">
+          <span className="hidden sm:inline-block text-xs font-bold text-[#5B7EA6] uppercase tracking-wider bg-fog-50 px-3 py-1 rounded-full border border-fog-100">
             Tap to Watch
           </span>
         </div>
