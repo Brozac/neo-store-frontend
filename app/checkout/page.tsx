@@ -23,7 +23,7 @@ const PAYMENT_URL_RE =
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const { cart, cartTotal, finalTotal, wheelDiscount, isMounted } = useCart();
+  const { cart, cartTotal, finalTotal, wheelDiscount, isMounted, addToCart } = useCart();
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState('');
   // null = لسا كنجيبو البوابات · [] = حتى وحدة مفعّلة (fail-closed)
@@ -44,6 +44,52 @@ export default function CheckoutPage() {
       }
     })();
     return () => { cancelled = true; };
+  }, []);
+
+  // ── [mc-checkout-link-v1] Google Merchant Center «Cart or checkout page URL» ──
+  // MC كيصيفط الزوار لـ: /checkout?item_id={id} — {id} هو g:id ديال الفيد.
+  // الزائر كيهبط بلا سلة → كنجيبو المنتوج من /api/products/by-ids (منتج حي برك،
+  // stock_status=1) وكنزيدوه للسلة أوتوماتيكياً → كيكمل الدفع عادي.
+  // من بعد كنقّيو الـ query باش الـ refresh ما يزيدش للسلة مرّة ثانية،
+  // وguard بـ sessionStorage ضد الديبل-أد فنفس الجلسة. fail-soft: إلا شي
+  // حاجز فشلات، الكاتيكاوت كيبقى خدام عادي — الديب-لينك ماشي حرج.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const raw = q.get('item_id') || q.get('id') || '';
+    const pid = parseInt(String(raw).trim(), 10);
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    const stripQuery = () =>
+      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    let cancelled = false;
+    const sessKey = `mc-link-added-${pid}`;
+    try {
+      if (sessionStorage.getItem(sessKey)) { stripQuery(); return; } // ديك الجلسة تزاد ديجا
+    } catch { /* sessionStorage مقفول — كنكملو عادي */ }
+    (async () => {
+      try {
+        const res = await fetch(`/api/products/by-ids?ids=${pid}`);
+        const rows = await res.json();
+        const row = Array.isArray(rows) ? rows[0] : null;
+        if (!cancelled && row && Number(row.id) === pid) {
+          addToCart({
+            id: row.id,
+            title: row.title,
+            price: Number(row.price) || 0,
+            quantity: 1,
+            image: row.image_url || '/placeholder.jpg',
+            image_url: row.image_url || '/placeholder.jpg',
+            vid: ''
+          }, 1);
+          try { sessionStorage.setItem(sessKey, '1'); } catch { /* بلا جلسة — ما مشكلش */ }
+        }
+      } catch {
+        // fail-soft — deep-link ما كيحبسش الكاتيكاوت
+      } finally {
+        if (!cancelled) stripQuery();
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 🆕 2026-12-09 — Meta InitiateCheckout (قمع الإعلانات أوروبا/أمريكا) —
