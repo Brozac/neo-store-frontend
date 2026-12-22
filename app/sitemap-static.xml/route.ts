@@ -21,9 +21,10 @@ export async function GET() {
     { url: `${SITE_URL}/categories`, priority: '0.8', freq: 'weekly', on: b['categories'] !== false },
     { url: `${SITE_URL}/track-order`, priority: '0.7', freq: 'monthly', on: b['track-order'] !== false },
     // 🆔 GOOGLE-TRUST — هوية التاجر: About + Contact قابلين للفهرسة
+    //    (صفحات السياسات ما كيفوتش بـ branch-gate — b غير BranchIds)
     { url: `${SITE_URL}/about`, priority: '0.6', freq: 'monthly', on: true },
     { url: `${SITE_URL}/contact`, priority: '0.6', freq: 'monthly', on: true },
-    { url: `${SITE_URL}/shipping`, priority: '0.4', freq: 'yearly', on: b['shipping'] !== false },
+    { url: `${SITE_URL}/shipping`, priority: '0.4', freq: 'yearly', on: true },
     { url: `${SITE_URL}/privacy`, priority: '0.4', freq: 'yearly', on: b['privacy'] !== false },
     { url: `${SITE_URL}/terms`, priority: '0.4', freq: 'yearly', on: b['terms'] !== false },
     { url: `${SITE_URL}/refund`, priority: '0.4', freq: 'yearly', on: b['refund'] !== false },
