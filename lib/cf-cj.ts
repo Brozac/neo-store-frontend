@@ -234,10 +234,12 @@ function noteCjSuspension(env: CjEnvelope | null): void {
 class CjHttpError extends Error {
   status: number;
   envelope: CjEnvelope | null;
+  cjCode: number | null; // 🆕 [F115] نشر كود CJ الحقيقي — السينك كيميّز بيه الحاسم من المؤقت
   constructor(status: number, envelope: CjEnvelope | null, snippet: string) {
     super(`CJ HTTP ${status}: ${snippet}`);
     this.status = status;
     this.envelope = envelope;
+    this.cjCode = typeof envelope?.code === 'number' ? envelope.code : null;
   }
 }
 
