@@ -890,6 +890,8 @@ export async function POST(req: Request) {
              AND price >= ? AND price <= ?
              AND cj_product_id IS NOT NULL AND cj_product_id != ''
              AND image_url IS NOT NULL AND image_url != ''
+             AND COALESCE(category, '') != ''
+             AND COALESCE(json_array_length(variants), 0) > 0
              AND NOT EXISTS (
                SELECT 1 FROM ebay_listings e
                WHERE e.product_id = products.id
