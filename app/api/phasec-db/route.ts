@@ -853,6 +853,92 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true, rows: out });
       }
 
+      // ─── eBay publishing bridge (2026-12-25): laclarc-api → CJ publishSync ───
+      // laclarc catalog (D1 products) → curated candidates for the daily eBay
+      // batch; results recorded per product in ebay_listings. Same guards as
+      // the rest of the bridge: clamped params, zero free-form SQL, UPSERT with
+      // explicit conflict target. The table is created idempotently on first
+      // use so the migration script is a nicety, not a dependency.
+      case 'ebay_candidates': {
+        await d1Run(
+          db,
+          `CREATE TABLE IF NOT EXISTS ebay_listings (
+             product_id   INTEGER PRIMARY KEY,
+             cj_product_id TEXT NOT NULL DEFAULT '',
+             title        TEXT NOT NULL DEFAULT '',
+             price        REAL NOT NULL DEFAULT 0,
+             url          TEXT NOT NULL DEFAULT '',
+             status       TEXT NOT NULL DEFAULT 'failed',
+             error        TEXT NOT NULL DEFAULT '',
+             attempted_at TEXT NOT NULL DEFAULT (datetime('now')),
+             published_at TEXT
+           )`,
+        );
+        const limRaw = Number(params.limit);
+        const lim = Number.isFinite(limRaw) ? Math.min(Math.max(Math.trunc(limRaw), 1), 20) : 3;
+        const minP = Number(params.minPrice);
+        const min = Number.isFinite(minP) && minP >= 1 ? Math.min(minP, 1000) : 5;
+        const maxP = Number(params.maxPrice);
+        const max = Number.isFinite(maxP) && maxP >= min ? Math.min(maxP, 2000) : 200;
+        const rows = await d1All(
+          db,
+          `SELECT id, cj_product_id, title, price, substr(description,1,12000) AS description,
+                  image_url, substr(images,1,8000) AS images, substr(variants,1,8000) AS variants,
+                  material, category
+           FROM products
+           WHERE stock_status = 1
+             AND price >= ? AND price <= ?
+             AND cj_product_id IS NOT NULL AND cj_product_id != ''
+             AND image_url IS NOT NULL AND image_url != ''
+             AND COALESCE(category, '') != ''
+             AND COALESCE(json_array_length(variants), 0) > 0
+             AND NOT EXISTS (
+               SELECT 1 FROM ebay_listings e
+               WHERE e.product_id = products.id
+                 AND (e.status = 'published' OR e.attempted_at > datetime('now','-7 days'))
+             )
+           ORDER BY sales_count DESC
+           LIMIT ?`,
+          [min, max, lim],
+        );
+        return NextResponse.json({ ok: true, rows });
+      }
+      case 'ebay_result': {
+        const productId = Number(params.productId);
+        if (!Number.isInteger(productId) || productId <= 0 || productId > 2_000_000_000) {
+          return bad(400, 'bad productId');
+        }
+        const status = String(params.status ?? 'failed');
+        if (status !== 'published' && status !== 'failed') return bad(400, 'bad status');
+        const cjPid = String(params.cjProductId ?? '').slice(0, 64);
+        const title = String(params.title ?? '').slice(0, 200);
+        const priceRaw = Number(params.price);
+        const price = Number.isFinite(priceRaw) && priceRaw >= 0 ? priceRaw : 0;
+        const url = String(params.url ?? '').slice(0, 512);
+        if (status === 'published' && !url) return bad(400, 'url required when published');
+        const error = String(params.error ?? '').slice(0, 500);
+        await d1Run(
+          db,
+          `INSERT INTO ebay_listings
+             (product_id, cj_product_id, title, price, url, status, error,
+              attempted_at, published_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'),
+                   CASE WHEN ? = 'published' THEN datetime('now') ELSE NULL END)
+           ON CONFLICT(product_id) DO UPDATE SET
+             cj_product_id = excluded.cj_product_id,
+             title = excluded.title,
+             price = excluded.price,
+             url = excluded.url,
+             status = excluded.status,
+             error = excluded.error,
+             attempted_at = datetime('now'),
+             published_at = CASE WHEN excluded.status = 'published'
+                                 THEN datetime('now') ELSE ebay_listings.published_at END`,
+          [productId, cjPid, title, price, url, status, error, status],
+        );
+        return NextResponse.json({ ok: true });
+      }
+
       default:
         return bad(400, 'Unknown action');
     }
