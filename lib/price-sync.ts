@@ -268,6 +268,8 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
     const changedIds: number[] = [];
     let checked = 0;
     let cjFailures = 0;
+    // 🆕 [F115] عينات أخطاء فsystem_events — التشخيص بلا ما نجيبو worker logs
+    const errSamples: { id: number; code: number | null; msg: string }[] = [];
 
     for (const row of rows) {
       const pid = String(row.cj_product_id ?? '').trim();
@@ -276,9 +278,24 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
       checked++;
       try {
         const updated = await syncOneProductFromCj(sql, id, pid, Boolean(row.stock_status));
-        if (updated) changedIds.push(id);
+        if (updated) {
+          changedIds.push(id);
+        } else {
+          // 🆕 [F115] سليم وبلا تغيير → دوّر الكيرسور حتى هوما — وإلا كيبقاو فالرأس
+          // كيتعاود عليهم الاستجواب فكل دورة (نقاط CJ على نفس القيم بلا فايدة).
+          try {
+            await sql.unsafe(`UPDATE products SET synced_at = now() WHERE id = $1`, [id]);
+          } catch { /* fail-open — فشل الدوران ما كيوقّفش الدفعة */ }
+        }
       } catch (e) {
         cjFailures++;
+        if (errSamples.length < 3) {
+          errSamples.push({
+            id,
+            code: ((e as { cjCode?: number | null } | null)?.cjCode ?? null) as number | null,
+            msg: String(e instanceof Error ? e.message : e).slice(0, 180),
+          });
+        }
         console.warn(
           `[price-sync] product #${id} (${pid}) failed:`,
           e instanceof Error ? e.message : e,
@@ -288,7 +305,10 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
         // المنتج الميت (1602002...) يجمع ≥ SYNC_MAX_FAILS ويتقصى من الدفعات.
         // رجوعه أوتوماتيكي: أي نجاح لاحق كيعاود sync_fail_count = 0.
         const code = (e as { cjCode?: number | null } | null)?.cjCode ?? null;
-        const transient = code === null || code === 429 || code === 1600200;
+        // 🆕 [F115] transient أدق: 401 (auth حسابي — auth retry داخلي) + 5xx (عطل طرف CJ)
+        // = مؤقتين — المنتوج ما يُقصاش بسبب عطل حسابي/سيرفر. بلا كود (شبكة/abort) = مؤقت برك.
+        const transient = code === null || code === 429 || code === 1600200
+          || code === 401 || (typeof code === 'number' && code >= 500 && code < 600);
         try {
           await sql.unsafe(
             transient
@@ -330,6 +350,13 @@ export async function runDailyPriceSync(env: CfCronEnv, batchSize = BATCH): Prom
       deadSkipped = Number(dRow[0]?.n ?? 0) || 0;
     } catch {
       /* fail-open */
+    }
+
+    // 🆕 [F115] عينات أخطاء الدورة → system_events (warning) — التشخيص فوري بلا logs
+    if (errSamples.length > 0) {
+      try {
+        await logSystemEvent(sql, 'PRICE_SYNC_ERROR', { samples: errSamples, cjFailures, checked }, 'warning');
+      } catch { /* fail-open */ }
     }
 
     await logSystemEvent(
