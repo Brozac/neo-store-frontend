@@ -172,6 +172,30 @@
   --color-violet-heaven-950: #2a2636;
 }
 
+/* ═══════════════════════════════════════════════════════════
+   🎬 F116-motion — motion tokens (transitions.dev transitions-ds)
+   كل الحركات كتقرا من هنا: بلا durations/easings hardcoded. الوصفة
+   المرجعية: skills/transitions-dev · الحركة البطيئة كتحس UI لعقار
+   وease-in كيبان متأخر — smooth-out دائماً للفتح، spring بزز للمورف،
+   والخروج ديما أسرع من الدخول (250/150 dropdown · 350/250 morph)
+   ═══════════════════════════════════════════════════════════ */
+:root {
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-morph: cubic-bezier(0.34, 1.25, 0.64, 1);
+  --duration-fast: 150ms;
+  --duration-base: 250ms;
+  --duration-slow: 450ms;
+  --dropdown-open-dur: 250ms;
+  --dropdown-close-dur: 150ms;
+  --dropdown-pre-scale: 0.97;
+  --dropdown-closing-scale: 0.99;
+  --morph-open-dur: 350ms;
+  --morph-close-dur: 250ms;
+  --panel-open-dur: 300ms;
+  --panel-close-dur: 250ms;
+  --panel-blur: 4px;
+}
+
 /* ========================================== 
    ✨ إعدادات اللمس والتفاعل العامة (Touch UX)
    ========================================== */
@@ -226,7 +250,10 @@
    ✨ تأثيرات بطاقات المنتجات (Interactive Pop-out)
    ========================================== */
 .product-card-animated {
-  transition: transform 0.25s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.25s cubic-bezier(0.2, 0, 0, 1), border-color 0.25s ease;
+  transition:
+    transform var(--duration-base) var(--ease-smooth-out),
+    box-shadow var(--duration-base) var(--ease-smooth-out),
+    border-color var(--duration-base) var(--ease-smooth-out);
   will-change: transform;
 }
 
@@ -264,7 +291,9 @@
 
 .t-accordion-card {
   flex: 1;
-  transition: all 0.7s cubic-bezier(0.4, 0, 0.2, 1);
+  /* F116-motion: كان all .7s ease-in — الflex-grow هو الوحيد اللي كيتبدل،
+     وease-in كيبدا بطيء (البطاقة كتحس «متأخرة») — smooth-out + 450ms */
+  transition: flex-grow var(--duration-slow) var(--ease-smooth-out);
   height: 100%;
   position: relative;
   cursor: pointer;
@@ -283,7 +312,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 0.8s ease, filter 0.8s ease;
+  transition: transform var(--duration-slow) var(--ease-smooth-out), filter var(--duration-slow) var(--ease-smooth-out);
   filter: grayscale(70%);
 }
 
@@ -307,7 +336,7 @@
   background: rgba(46,64,87, 0.85);
   backdrop-filter: blur(4px);
   padding: 0.5rem 1rem;
-  transition: all 0.4s ease-in-out;
+  transition: all var(--duration-base) var(--ease-smooth-out);
   position: absolute;
   bottom: 0;
   left: 0;
@@ -620,12 +649,85 @@
   animation: chat-slide-up 0.3s cubic-bezier(0.2, 0, 0, 1) both;
 }
 
+/* F116-motion: الخروج ديال الشات — كان كيتسد بقص فوري بلا أنيميشن.
+   الوصفة: الخروج أسرع من الدخول (250ms من 300ms)، نفس المسافة */
+@keyframes chat-slide-down {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(24px); }
+}
+.animate-chat-close {
+  animation: chat-slide-down var(--morph-close-dur) var(--ease-smooth-out) both;
+}
+
 @keyframes fab-ring {
   0%   { transform: scale(1); opacity: 0.35; }
   100% { transform: scale(1.55); opacity: 0; }
 }
 .animate-fab-ring {
   animation: fab-ring 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+/* ═══════════════════════════════════════════════════════════
+   🎬 F116-motion — Drawer panel-reveal (وصفة transitions.dev #07)
+   الدروار كان hidden={!open} — mount/unmount فوري بلا أنيميشن.
+   دابا keep-mounted مع data-open: سحب من اليمين (سطح المكتب) / من تحت
+   (موبايل) + cross-blur ديال الوصفة، والdrag gesture باقي خدام
+   (inline style كيتغلب على CSS) · visibility كتخبي من بعد الخروج
+   ═══════════════════════════════════════════════════════════ */
+#pf-drawer-overlay {
+  pointer-events: none;
+}
+#pf-drawer-overlay[data-open="true"] {
+  pointer-events: auto;
+}
+#pf-drawer-scrim {
+  opacity: 0;
+  transition: opacity var(--panel-open-dur) var(--ease-smooth-out);
+}
+#pf-drawer-overlay[data-open="true"] #pf-drawer-scrim {
+  opacity: 1;
+}
+#pf-drawer-panel {
+  visibility: hidden;
+  opacity: 0;
+  filter: blur(var(--panel-blur));
+  transition:
+    translate var(--panel-open-dur) var(--ease-smooth-out),
+    opacity var(--panel-open-dur) var(--ease-smooth-out),
+    filter var(--panel-open-dur) var(--ease-smooth-out),
+    visibility 0s var(--panel-close-dur);
+  will-change: translate, opacity, filter;
+}
+@media (max-width: 639.98px) {
+  #pf-drawer-panel { translate: 0 100%; }
+}
+@media (min-width: 640px) {
+  #pf-drawer-panel { translate: 100% 0; }
+}
+#pf-drawer-overlay[data-open="true"] #pf-drawer-panel {
+  visibility: visible;
+  opacity: 1;
+  filter: blur(0);
+  translate: 0 0;
+  transition:
+    translate var(--panel-open-dur) var(--ease-smooth-out),
+    opacity var(--panel-open-dur) var(--ease-smooth-out),
+    filter var(--panel-open-dur) var(--ease-smooth-out),
+    visibility 0s;
+}
+
+/* 🛡️ F116-motion — prefers-reduced-motion: الحركة تصفر فين ما تبديلت
+   (العرض/الخفاء كيبانو فوري، بلا سحب) */
+@media (prefers-reduced-motion: reduce) {
+  #pf-drawer-panel,
+  #pf-drawer-scrim { transition: none !important; }
+  #pf-drawer-panel { filter: none !important; }
+  .t-accordion-card,
+  .t-accordion-card img,
+  .t-accordion-head,
+  .product-card-animated { transition-duration: 0s !important; }
+  .animate-chat-open,
+  .animate-chat-close { animation: none !important; }
 }
 
 /* ═══ Tab strip — مؤشر سكرول رقيق (Mission #9 UX) ═══ */

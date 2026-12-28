@@ -154,11 +154,14 @@ export default function FilterSortDrawer({
 
   return (
     <div id="pf-drawer" className="group">
-      <div id="pf-drawer-overlay" hidden={!open} className="fixed inset-0 z-50">
+      {/* F116-motion: hidden={!open} تحيد — keep-mounted مع data-open باش
+          الفتح/الغلق يولّيو panel-reveal سليمة (وصفة transitions.dev #07)،
+          والـvisibility/pointer-events كيتسناو فالـCSS */}
+      <div id="pf-drawer-overlay" data-open={open ? 'true' : 'false'} className="fixed inset-0 z-50">
         <div
           id="pf-drawer-scrim"
           onClick={onClose}
-          className="absolute inset-0 bg-[#2E4057]/45 backdrop-blur-[2px] transition-opacity duration-300 ease-out motion-reduce:transition-none"
+          className="absolute inset-0 bg-[#2E4057]/45 backdrop-blur-[2px]"
         />
         <div
           ref={panelRef}
@@ -166,7 +169,7 @@ export default function FilterSortDrawer({
           role="dialog"
           aria-modal="true"
           aria-labelledby="pf-drawer-panel-title"
-          className="absolute flex flex-col bg-white shadow-2xl ring-1 ring-black/10 transition-[translate] duration-300 ease-out motion-reduce:transition-none max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[92dvh] max-sm:rounded-t-2xl sm:inset-y-0 sm:right-0 sm:w-full sm:max-w-md"
+          className="absolute flex flex-col bg-white shadow-2xl ring-1 ring-black/10 max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[92dvh] max-sm:rounded-t-2xl sm:inset-y-0 sm:right-0 sm:w-full sm:max-w-md"
         >
           {/* مقبض السحب (موبايل) */}
           <div

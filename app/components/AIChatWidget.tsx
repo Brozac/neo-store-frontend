@@ -18,6 +18,10 @@ const QUICK_PROMPTS = [
 
 export default function AIChatWidget() {
   const [isOpen, setIsOpen] = useState(false);
+  // F116-motion — حالة الخروج: كنبلّيو animate-chat-close (250ms) قبل unmount
+  // باش الشات يخرج بحركة سليمة ماشي بقص فوري (وصفة transitions.dev)
+  const [isClosing, setIsClosing] = useState(false);
+  const closingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
@@ -33,6 +37,21 @@ export default function AIChatWidget() {
 
   const API_BASE_URL = ''; // Phase F — /api/chat محلية (Gemini عبر JIT route)
 
+  // F116-motion — غلق موحد: animation ديال الخروج ثم unmount من بعد 250ms
+  const closeChat = useCallback(() => {
+    if (closingTimer.current) return;
+    setIsClosing(true);
+    closingTimer.current = setTimeout(() => {
+      setIsOpen(false);
+      setIsClosing(false);
+      closingTimer.current = null;
+    }, 250);
+  }, []);
+
+  useEffect(() => () => {
+    if (closingTimer.current) clearTimeout(closingTimer.current);
+  }, []);
+
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -46,10 +65,10 @@ export default function AIChatWidget() {
 
   useEffect(() => {
     if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setIsOpen(false);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeChat();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen]);
+  }, [isOpen, closeChat]);
 
   // 🆕 الاستماع لحدث فتح الشات من FloatingSupport
   useEffect(() => {
@@ -138,14 +157,15 @@ export default function AIChatWidget() {
           {/* Backdrop للموبايل فقط */}
           <div
             className="fixed inset-0 bg-black/40 z-[75] sm:hidden"
-            onClick={() => setIsOpen(false)}
+            onClick={closeChat}
           />
 
           <div
-            className="animate-chat-open fixed inset-x-0 bottom-0 top-auto z-[80]
+            className={`fixed inset-x-0 bottom-0 top-auto z-[80]
+                       ${isClosing ? 'animate-chat-close' : 'animate-chat-open'}
                        h-[88dvh] rounded-t-3xl
                        sm:inset-auto sm:bottom-28 sm:left-6 sm:w-[380px] sm:h-[560px] sm:max-h-[75vh] sm:rounded-3xl
-                       bg-white shadow-2xl flex flex-col overflow-hidden border border-gray-200/80"
+                       bg-white shadow-2xl flex flex-col overflow-hidden border border-gray-200/80`}
             role="dialog"
             aria-label="Laclarc AI Assistant"
           >
@@ -174,7 +194,7 @@ export default function AIChatWidget() {
 
               <button
                 type="button"
-                onClick={() => setIsOpen(false)}
+                onClick={closeChat}
                 className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-lg font-bold active:scale-90 transition cursor-pointer"
                 aria-label="Close chat"
               >
