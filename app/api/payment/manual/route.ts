@@ -1,7 +1,13 @@
-// POST /api/payment/manual — BaridiMob / CCP إيصال التحويل (Worker-native)
+// POST /api/payment/manual — BaridiMob / CCP + Zelle (USA) إيصال التحويل (Worker-native)
 // ═══════════════════════════════════════════════════════════════════════
 // Phase G closure: Render BACKEND CLOSED نهائياً — هادا البديل الأصلي الكامل
 // لـ POST /api/payment/manual (نفس عقد الفرونت حرفياً — PaymentModal.handleBaridiMobSubmit).
+//
+// 🆕 F118 (2026-12-29) — Zelle للمجتمع الأمريكي: نفس الأنبوب المانيوال حرفياً
+//   (السوم كيتحسب server-side، الإيصال → R2، status='manual' → approve → CJ)
+//   كيتبدل غير: method=zelle → payment_method='Zelle' · currency='USD'
+//   · declared_amount = USD الخام (بلا تحويل دينار) · البلد = 'US' إجباري
+//   (شبكة Zelle بنوك أمريكية فقط) · السوم المعلن من الفرونت استرشادي كالعادة.
 //
 // التدفق:
 //   1) Origin guard + rate limit (رفع ملفات = أصفى من checkout العادي)
@@ -57,10 +63,23 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid form payload.' }, { status: 400 });
     }
 
+    // ─── الطريقة — baridimob (الافتراضي للعقد القديم) | zelle (F118) ───
+    const method = s(form.get('method'), 20).toLowerCase() || 'baridimob';
+    if (method !== 'baridimob' && method !== 'zelle') {
+      return NextResponse.json({ error: 'Unsupported manual payment method.' }, { status: 400 });
+    }
+    const isZelle = method === 'zelle';
+    const paymentMethod = isZelle ? 'Zelle' : 'BaridiMob';
+
     // ─── الإيصال ───
     const receipt = form.get('receipt');
     if (!receipt || typeof receipt === 'string' || typeof receipt.arrayBuffer !== 'function') {
-      return NextResponse.json({ error: 'يرجى رفع صورة إيصال التحويل البنكي.' }, { status: 400 });
+      return NextResponse.json(
+        { error: isZelle
+          ? 'Please upload your Zelle payment confirmation screenshot.'
+          : 'يرجى رفع صورة إيصال التحويل البنكي.' },
+        { status: 400 },
+      );
     }
     const mime = (receipt as File).type || '';
     const ext = MIME_TO_EXT[mime];
@@ -76,7 +95,7 @@ export async function POST(request: Request) {
     const customerPhone = s(form.get('customerPhone'), 40);
     const customerEmail = s(form.get('customerEmail'), 200).toLowerCase();
     if (!customerPhone) {
-      return NextResponse.json({ error: 'Phone number is required for BaridiMob orders.' }, { status: 400 });
+      return NextResponse.json({ error: `Phone number is required for ${paymentMethod} orders.` }, { status: 400 });
     }
     if (customerEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)) {
       return NextResponse.json({ error: 'Invalid email address.' }, { status: 400 });
@@ -96,7 +115,7 @@ export async function POST(request: Request) {
       city: String(ship.city || '').trim().slice(0, 100),
       state: String(ship.state || '').trim().slice(0, 100),
       postal_code: String(ship.postal_code || '').trim().slice(0, 20),
-      country: 'DZ', // BaridiMob = Algeria فقط
+      country: isZelle ? 'US' : 'DZ', // Zelle = USA فقط (شبكة بنكية أمريكية) · BaridiMob = Algeria فقط
     });
 
     const declaredRaw = Number(s(form.get('totalAmount'), 20));
@@ -140,9 +159,16 @@ export async function POST(request: Request) {
     if (!Number.isFinite(chargeTotalUsd) || chargeTotalUsd <= 0) {
       return NextResponse.json({ error: 'Payment processing failed' }, { status: 500 });
     }
-    const rateRaw = (await pbSecret('USD_TO_DZD_RATE')) ?? process.env.USD_TO_DZD_RATE;
-    const rate = Number(rateRaw) || 255;
-    const declaredDzd = Math.round(chargeTotalUsd * rate);
+    // F118 — المبلغ المعلن: baridimob بالدينار (server-side) · zelle بالدولار الخام
+    // (لا تحويل — الزبون الأمريكي حوّل بالضبط USD اللي ظهرت له في الشاشة)
+    let declaredAmount: number;
+    if (isZelle) {
+      declaredAmount = Math.round(chargeTotalUsd * 100) / 100;
+    } else {
+      const rateRaw = (await pbSecret('USD_TO_DZD_RATE')) ?? process.env.USD_TO_DZD_RATE;
+      const rate = Number(rateRaw) || 255;
+      declaredAmount = Math.round(chargeTotalUsd * rate);
+    }
 
     // ─── الإيصال → R2 (قبل الطلب — المفتاح عشوائي بلا حاجة لـ order id؛
     //     إلا فشل إنشاء الطلب من بعد: orphan صغير غير قابل للتخمين — مقبول وموثق) ───
@@ -166,9 +192,9 @@ export async function POST(request: Request) {
 
     // ─── الطلب في DB بالرابط النهائي ───
     const user = await pbRequireUser(request);
-    // (كان phasei_manual_order_create) — status='manual' · payment_method='BaridiMob'
-    // declared_amount بالدينار (server-side) · receipt_url رابط R2 النهائي · items JSON
-    // manual_since=now — sweeper كيحيد >48h (كل час)
+    // (كان phasei_manual_order_create) — status='manual' · payment_method='BaridiMob'|'Zelle'
+    // declared_amount بالدينار أو بالدولار (server-side حسب method) · receipt_url رابط R2
+    // النهائي · items JSON · manual_since=now — sweeper كيحيد >48h (كل ساعتين)
     const insRes = (await db
       .prepare(
         `INSERT INTO orders
@@ -176,17 +202,19 @@ export async function POST(request: Request) {
             declared_amount, status, payment_method, currency, items, user_id, receipt_url,
             manual_since, utm_source, utm_medium, utm_campaign, click_id,
             created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'manual', 'BaridiMob', 'DZD', ?, ?, ?,
+         VALUES (?, ?, ?, ?, ?, ?, 'manual', ?, ?, ?, ?, ?,
                  datetime('now'), ?, ?, ?, ?, datetime('now'), datetime('now'))
          RETURNING id`,
       )
       .bind(
-        customerName || 'Pending BaridiMob',
+        customerName || (isZelle ? 'Pending Zelle' : 'Pending BaridiMob'),
         customerEmail,
         customerPhone,
         addressJson,
         chargeTotalUsd,
-        declaredDzd,
+        declaredAmount,
+        paymentMethod,
+        isZelle ? 'USD' : 'DZD',
         JSON.stringify(
           secureItems.map((it) => ({
             id: it.id,

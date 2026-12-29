@@ -17,6 +17,8 @@ interface Order {
   status: string;
   receipt_url: string;
   created_at: string;
+  payment_method?: string | null;   // 🆕 F118 — 'BaridiMob' | 'Zelle' (نفس الطابور المانيوال)
+  currency?: string | null;         // 🆕 F118 — 'DZD' | 'USD' (Zelle بالدولار الخام)
 }
 
 export default function BaridiMobOrdersAdmin() {
@@ -49,11 +51,14 @@ export default function BaridiMobOrdersAdmin() {
   const orderRef = (o: { id?: number; order_number?: string | null }) =>
     o?.order_number || `#${o?.id ?? '?'}`;
 
-  const handleApprove = async (id: number, declared: number, orderNumber?: string) => {
+  // 🆕 F118 — العملة حسب الطريقة: BaridiMob بالدينار · Zelle بالدولار (نفس خطوات التحقق حرفياً)
+  const currencyOf = (o: Order) => (o.currency === 'USD' ? 'USD' : 'DZD');
+
+  const handleApprove = async (id: number, declared: number, orderNumber?: string, curr: string = 'DZD') => {
     const input = window.prompt(
       `⚠️ VERIFICATION REQUIRED — Order ${orderNumber || `#${id}`}\n\n` +
-      `Declared total: ${declared.toLocaleString()} DZD\n\n` +
-      `Open the receipt, verify the transfer, then enter the amount ACTUALLY received (DZD):`
+      `Declared total: ${declared.toLocaleString()} ${curr}\n\n` +
+      `Open the receipt, verify the transfer, then enter the amount ACTUALLY received (${curr}):`
     );
     if (input === null) return; // cancel
     const verified = parseFloat(input.replace(/[^\d.,]/g, '').replace(',', '.'));
@@ -66,9 +71,9 @@ export default function BaridiMobOrdersAdmin() {
     if (mismatch) {
       const proceed = await uiConfirm(
         `⚠️ AMOUNT MISMATCH — Order ${orderNumber || `#${id}`}\n\n` +
-        `Declared:  ${declared.toLocaleString()} DZD\n` +
-        `Received:  ${verified.toLocaleString()} DZD\n` +
-        `Gap:       ${(declared - verified).toLocaleString()} DZD\n\n` +
+        `Declared:  ${declared.toLocaleString()} ${curr}\n` +
+        `Received:  ${verified.toLocaleString()} ${curr}\n` +
+        `Gap:       ${(declared - verified).toLocaleString()} ${curr}\n\n` +
         `Approve anyway? (partial/over payment will be recorded in the audit trail)`
       );
       if (!proceed) return;
@@ -125,18 +130,18 @@ export default function BaridiMobOrdersAdmin() {
 
   return (
     <AdminShell
-      title="BaridiMob Verification"
-      subtitle="Algeria Gateway · BaridiMob / CCP receipts · dispatch to CJ"
+      title="Manual Payments Verification"
+      subtitle="BaridiMob 🇩🇿 (DZD) · Zelle 🇺🇸 (USD) receipts · dispatch to CJ"
     >
       <div className="max-w-5xl mx-auto">
 
         <div className="flex justify-between items-center mb-8 flex-wrap gap-4">
           <div>
             <h1 className="text-2xl font-black text-temu-black tracking-wide flex items-center gap-2.5">
-              <span>🇩🇿</span> BaridiMob Manual Verification
+              <span>🇩🇿 🇺🇸</span> Manual Payments Verification
             </h1>
             <p className="text-xs text-gray-500 mt-1">
-              Inspect uploaded bank transfer receipts, verify customer amounts, and dispatch orders to CJ.
+              Inspect uploaded bank transfer receipts (BaridiMob/CCP Algeria · Zelle USA), verify customer amounts, and dispatch orders to CJ.
               <strong className="text-amber-600"> Every approval requires the verified amount.</strong>
             </p>
           </div>
@@ -151,12 +156,13 @@ export default function BaridiMobOrdersAdmin() {
 
         {orders.length === 0 ? (
           <div className="bg-white border border-gray-200 rounded-2xl p-12 text-center shadow-sm">
-            <p className="text-gray-500 text-sm">No BaridiMob orders awaiting review at this time.</p>
+            <p className="text-gray-500 text-sm">No manual-payment orders awaiting review at this time.</p>
           </div>
         ) : (
           <div className="space-y-4">
             {orders.map((order) => {
               const declaredDZD = Number(order.total_amount) || 0;
+              const curr = currencyOf(order); // 🆕 F118 — USD لطلبات Zelle · DZD لبريدي موب
 
               return (
                 <div
@@ -169,6 +175,12 @@ export default function BaridiMobOrdersAdmin() {
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex items-center gap-3 flex-wrap">
                       <h3 className="font-black text-temu-black text-base">Order {orderRef(order)}</h3>
+                      {/* 🆕 F118 — شارة الطريقة: نفس الطابور، طريقتان */}
+                      {order.payment_method === 'Zelle' ? (
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-violet-50 text-violet-600 border border-violet-200">🇺🇸 Zelle · USD</span>
+                      ) : (
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-600 border border-emerald-200">🇩🇿 BaridiMob · DZD</span>
+                      )}
                       <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
                         order.status === 'manual'
                           ? 'bg-amber-50 text-amber-600 border border-amber-200'
@@ -206,7 +218,7 @@ export default function BaridiMobOrdersAdmin() {
                         ) : 'N/A'}
                       </p>
 
-                      <p><span className="text-gray-400 font-bold uppercase">Declared Total:</span> <span className="text-temu-error font-black text-sm">{declaredDZD.toLocaleString()} DZD</span></p>
+                      <p><span className="text-gray-400 font-bold uppercase">Declared Total:</span> <span className="text-temu-error font-black text-sm">{declaredDZD.toLocaleString()} {curr}</span></p>
                       <p><span className="text-gray-400 font-bold uppercase">Email:</span> {order.customer_email || 'N/A'}</p>
                     </div>
                   </div>
@@ -225,7 +237,7 @@ export default function BaridiMobOrdersAdmin() {
                     {order.status === 'manual' && (
                       <>
                         <button
-                          onClick={() => handleApprove(order.id, declaredDZD, order.order_number || undefined)}
+                          onClick={() => handleApprove(order.id, declaredDZD, order.order_number || undefined, curr)}
                           disabled={actionLoading === order.id}
                           className="flex-1 lg:flex-none bg-linear-to-r from-emerald-500 to-teal-500 hover:brightness-110 text-white px-5 py-3 rounded-xl text-xs font-extrabold transition cursor-pointer active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2 shadow-md"
                         >
