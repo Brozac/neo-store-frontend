@@ -16,7 +16,7 @@ interface PaymentModalProps {
   couponCode?: string;
 }
 
-const ALL_GATEWAYS = ['stripe', 'crypto', 'baridimob']; // F#68: Paysera تحيدت نهائياً
+const ALL_GATEWAYS = ['stripe', 'crypto', 'baridimob', 'zelle']; // F#68: Paysera تحيدت نهائياً · F118: Zelle (USA)
 
 export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, couponCode }: PaymentModalProps) {
   const router = useRouter();
@@ -40,6 +40,10 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
   const [customerCountry, setCustomerCountry] = useState('');
   const [countries, setCountries] = useState<{ code: string; name: string }[]>([]);
   const [copied, setCopied] = useState(false);
+  const [copiedZelle, setCopiedZelle] = useState(false);
+  // 🆕 F118 (2026-12-29) — Zelle للمجتمع الأمريكي: نفس الأنبوب المانيوال، شاشة أمريكية بالدولار
+  const [zelleForm, setZelleForm] = useState(false);
+  const [paidVia, setPaidVia] = useState<'baridimob' | 'zelle' | null>(null);
 
   const [enabledGateways, setEnabledGateways] = useState<string[]>(ALL_GATEWAYS);
   const [gatewaysLoaded, setGatewaysLoaded] = useState(false);
@@ -51,6 +55,10 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
   const EXCHANGE_RATE = Number(process.env.NEXT_PUBLIC_USD_TO_DZD_RATE) || 255;
   const effectiveTotal = finalTotal > 0 ? finalTotal : totalAmount;
   const totalAmountDZD = Math.round(effectiveTotal * EXCHANGE_RATE);
+
+  // 🆕 F118 — حساب Zelle الرسمي (متغير بناء NEXT_PUBLIC_ZELLE_HANDLE —
+  // الدومين support@laclarc.com افتراضي مؤقت حتى يثبت المالك الحساب النهائي)
+  const ZELLE_HANDLE = process.env.NEXT_PUBLIC_ZELLE_HANDLE || 'support@laclarc.com';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -264,6 +272,7 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
 
       const data = await res.json();
       if (res.ok && data.success) {
+        setPaidVia('baridimob');
         setReceiptUploaded(true);
         clearCart();
       } else {
@@ -276,11 +285,77 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
     }
   };
 
+  // 🆕 F118 — Zelle (USA) submit: نفس endpoint المانيوال مع method=zelle —
+  // السوم بالدولار (استرشادي، السيرفر كيعيد الحساب من D1)، البلد US إجباري، إيصال إجباري.
+  const handleZelleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (!receiptFile) {
+      setError('Please upload your Zelle payment confirmation screenshot.');
+      return;
+    }
+    if (customerPhone.replace(/\D/g, '').length < 7) {
+      setError('Please enter a valid phone number.');
+      return;
+    }
+    if (!customerState.trim() || !customerZip.trim()) {
+      setError('State and ZIP code are required for US shipping.');
+      return;
+    }
+
+    setLoadingGateway('zelle');
+    setError('');
+
+    const shippingData = {
+      line1: customerAddress.trim(),
+      city: customerCity.trim(),
+      state: customerState.trim(),
+      postal_code: customerZip.trim(),
+      country: 'US' // Zelle = USA فقط (شبكة بنكية أمريكية)
+    };
+
+    try {
+      const utmData = getStoredUtm(); // ✨ توثيق مصدر الإعلان لـ Zelle
+
+      const formData = new FormData();
+      formData.append('method', 'zelle');
+      formData.append('receipt', receiptFile);
+      formData.append('totalAmount', effectiveTotal.toFixed(2));
+      formData.append('items', JSON.stringify(cartItems));
+      formData.append('couponCode', couponCode || '');
+      formData.append('utm', JSON.stringify(utmData));
+
+      formData.append('customerName', customerName.trim());
+      formData.append('customerPhone', customerPhone.trim());
+      formData.append('customerEmail', customerEmail.trim());
+      formData.append('customerAddress', JSON.stringify(shippingData));
+
+      const res = await fetch(`${API_BASE_URL}/api/payment/manual`, {
+        method: 'POST',
+        credentials: 'include', // 🩹 F-H1: كوكي الجلسة (اختياري — يربط الطلب بالحساب)
+        body: formData
+      });
+
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setPaidVia('zelle');
+        setReceiptUploaded(true);
+        clearCart();
+      } else {
+        setError(data.error || 'Failed to submit your Zelle payment confirmation.');
+      }
+    } catch {
+      setError('Server connection error.');
+    } finally {
+      setLoadingGateway(null);
+    }
+  };
+
   return (
     <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={onClose}>
       <div className="bg-white rounded-temu-sm max-w-md w-full p-6 shadow-2xl max-h-[90vh] overflow-y-auto scrollbar-hide" onClick={(e) => e.stopPropagation()}>
 
-        {!manualPayment && !cryptoForm ? (
+        {!manualPayment && !cryptoForm && !zelleForm ? (
           <>
             <div className="flex justify-between items-center mb-6">
               <div>
@@ -329,6 +404,29 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
                     ) : (
                       <span className="text-xs text-maroccan-tea-600 font-bold">&rarr;</span>
                     )}
+                  </button>
+                )}
+
+                {isEnabled('zelle') && (
+                  <button
+                    onClick={() => { setZelleForm(true); setError(''); }}
+                    disabled={loadingGateway !== null}
+                    className="w-full flex items-center justify-between p-4 border-2 border-[#7D3C98]/30 bg-[#7D3C98]/5 rounded-temu-sm hover:border-[#7D3C98] transition cursor-pointer active:scale-95 text-left"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-[#7D3C98]/10 rounded-xl flex items-center justify-center font-black text-lg">
+                        🇺🇸
+                      </div>
+                      <div>
+                        <span className="font-extrabold text-temu-black text-sm block">Zelle — US Bank Transfer</span>
+                        <span className="text-[11px] text-temu-gray-light block">Send from your banking app &middot; Free &amp; instant</span>
+                        <span className="text-[10px] text-[#7D3C98] font-bold flex items-center gap-1 mt-0.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#7D3C98]"></span>
+                          For US customers &bull; No card needed
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-xs text-[#7D3C98] font-bold">&rarr;</span>
                   </button>
                 )}
 
@@ -488,6 +586,143 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
               ) : `Continue to Crypto Payment — $${effectiveTotal.toFixed(2)}`}
             </button>
           </form>
+        ) : zelleForm ? (
+          <form onSubmit={handleZelleSubmit} className="space-y-3">
+            <button
+              type="button"
+              onClick={() => { setZelleForm(false); setError(''); }}
+              className="text-[#7D3C98] font-bold text-xs mb-1 flex items-center gap-1 cursor-pointer active:scale-95 transition"
+            >
+              &larr; Back to Payment Gateways
+            </button>
+            <div className="flex items-center gap-2.5 mb-2">
+              <span className="text-2xl">🇺🇸</span>
+              <div>
+                <h2 className="text-lg font-black text-temu-black">Pay with Zelle</h2>
+                <p className="text-[11px] text-temu-gray-light">Send from your US banking app — no card needed</p>
+              </div>
+            </div>
+
+            <input
+              type="text"
+              placeholder="Full name *"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              required
+              className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="tel"
+                placeholder="Phone *"
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+              />
+              <input
+                type="email"
+                placeholder="Email for tracking *"
+                value={customerEmail}
+                onChange={(e) => setCustomerEmail(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+              />
+            </div>
+
+            <input
+              type="text"
+              placeholder="Street address, apartment number *"
+              value={customerAddress}
+              onChange={(e) => setCustomerAddress(e.target.value)}
+              required
+              className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                placeholder="City *"
+                value={customerCity}
+                onChange={(e) => setCustomerCity(e.target.value)}
+                required
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+              />
+              <input
+                type="text"
+                placeholder="State *"
+                value={customerState}
+                onChange={(e) => setCustomerState(e.target.value)}
+                required
+                maxLength={100}
+                className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+              />
+            </div>
+
+            <input
+              type="text"
+              placeholder="ZIP code *"
+              value={customerZip}
+              onChange={(e) => setCustomerZip(e.target.value)}
+              required
+              maxLength={16}
+              className="w-full bg-temu-offwhite border border-temu-gray-border-light rounded-temu-sm px-4 py-3 text-xs focus:outline-none focus:border-[#7D3C98]"
+            />
+
+            {/* 🆕 F118 — صندوق تعليمات Zelle: المبلغ بالدولار + الحساب + الخطوات */}
+            <div className="bg-[#7D3C98]/5 p-4 rounded-temu-sm border border-[#7D3C98]/30">
+              <p className="text-xs text-temu-gray-text mb-2">
+                Amount to send: <strong className="text-temu-error font-black text-sm">${effectiveTotal.toFixed(2)}</strong>
+              </p>
+
+              <div className="flex items-center justify-between bg-white p-2.5 rounded border border-gray-200 gap-2">
+                <p dir="ltr" className="font-mono font-bold text-xs select-all text-gray-800 truncate">
+                  Zelle to: {ZELLE_HANDLE}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(ZELLE_HANDLE);
+                    setCopiedZelle(true);
+                    setTimeout(() => setCopiedZelle(false), 2000);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-bold text-white transition shrink-0 ${copiedZelle ? 'bg-emerald-600' : 'bg-[#7D3C98]'}`}
+                >
+                  {copiedZelle ? 'Copied ✓' : 'Copy'}
+                </button>
+              </div>
+
+              <ol className="text-[11px] text-temu-gray-text leading-relaxed mt-2.5 space-y-0.5 list-decimal list-inside">
+                <li>Open your banking app and choose &laquo;Send money with Zelle&raquo;</li>
+                <li>Send <strong className="text-temu-black">${effectiveTotal.toFixed(2)}</strong> to <strong className="text-[#7D3C98]">{ZELLE_HANDLE}</strong></li>
+                <li>Upload the payment confirmation screenshot below</li>
+              </ol>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-temu-black mb-1">Payment confirmation screenshot *</label>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setReceiptFile(e.target.files?.[0] || null)}
+                required
+                className="w-full text-xs text-gray-500 file:mr-3 file:py-2 file:px-3 file:rounded file:border-0 file:text-xs file:font-bold file:bg-[#7D3C98] file:text-white cursor-pointer"
+              />
+            </div>
+
+            {error && <div className="bg-red-50 text-temu-error p-2.5 rounded text-xs font-bold text-center">{error}</div>}
+
+            <button
+              type="submit"
+              disabled={loadingGateway !== null}
+              className="w-full bg-[#7D3C98] hover:bg-[#6A2F82] text-white font-extrabold p-3.5 rounded-temu-sm transition flex justify-center items-center cursor-pointer disabled:opacity-50 active:scale-95 shadow-md text-sm gap-2"
+            >
+              {loadingGateway === 'zelle' ? (
+                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+              ) : `I've Sent the Payment — Place Order ($${effectiveTotal.toFixed(2)})`}
+            </button>
+          </form>
         ) : (
           <div>
             <button
@@ -619,15 +854,19 @@ export default function PaymentModal({ isOpen, onClose, cartItems, totalAmount, 
                 <div className="w-14 h-14 bg-maroccan-tea-100 text-maroccan-tea-600 rounded-full flex items-center justify-center mx-auto text-2xl">
                   <GlassIcon i="check" size="xs" />
                 </div>
-                <h2 className="text-lg font-black text-temu-black">تم استلام طلبك بنجاح!</h2>
+                <h2 className="text-lg font-black text-temu-black">
+                  {paidVia === 'zelle' ? 'Order received — thank you!' : 'تم استلام طلبك بنجاح!'}
+                </h2>
                 <p className="text-xs text-temu-gray-text leading-relaxed">
-                  سيقوم فريقنا بمراجعة وصل التحويل وإرسال رقم التتبع إلى بريدك الإلكتروني وهاتفك فور تأكيد الطلب مع CJ Dropshipping.
+                  {paidVia === 'zelle'
+                    ? "We're verifying your Zelle payment now. You'll get a confirmation email and your tracking number as soon as your order ships."
+                    : 'سيقوم فريقنا بمراجعة وصل التحويل وإرسال رقم التتبع إلى بريدك الإلكتروني وهاتفك فور تأكيد الطلب مع CJ Dropshipping.'}
                 </p>
                 <button
                   onClick={() => { onClose(); router.push('/'); }}
                   className="bg-temu-black text-white font-bold py-3 px-6 rounded-temu-sm hover:bg-temu-dark transition active:scale-95 text-xs mt-4"
                 >
-                  العودة للمتجر
+                  {paidVia === 'zelle' ? 'Back to Store' : 'العودة للمتجر'}
                 </button>
               </div>
             )}

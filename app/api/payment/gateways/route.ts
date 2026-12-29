@@ -27,11 +27,12 @@ export async function GET(request: Request) {
       db,
       'SELECT gateway_key, enabled FROM payment_gateways ORDER BY id ASC',
     );
-    // 🔧 ops-fix (2026-11-24): البوابات اللي الـ Worker كيخدمها نيشان كاملة —
+    // 🔧 ops-fix (2026-11-24) · 🆕 F118 (2026-12-29): البوابات اللي الـ Worker كيخدمها نيشان —
     //   stripe    → /api/create-checkout-session + /api/payment/verify-session (JIT)
     //   crypto    → /api/payment/crypto (فاتورة NowPayments أصلية + callback + verify)
     //   baridimob → /api/payment/manual (إيصال BaridiMob/CCP → manual_orders)
-    const WORKER_SERVED = new Set(['stripe', 'crypto', 'baridimob']);
+    //   zelle     → /api/payment/manual (method=zelle — إيصال Zelle USA بالدولار → manual_orders)
+    const WORKER_SERVED = new Set(['stripe', 'crypto', 'baridimob', 'zelle']);
     const keys = rows
       .filter((r) => r.enabled)
       .map((r) => String(r.gateway_key))

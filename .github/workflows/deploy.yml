@@ -45,6 +45,10 @@ jobs:
           # (layout.tsx). بلا هاد الـ gate الزوار الحقيقيين الأحداث ديالهم كتمشي
           # للتقارير الحقيقية عادي — الاختبار ما كيلوثش الإنتاج أبداً.
           NEXT_PUBLIC_META_TEST_EVENT_CODE: ${{ vars.NEXT_PUBLIC_META_TEST_EVENT_CODE }}
+          # 🆕 F118 (2026-12-29) — حساب Zelle الرسمي للدفع اليدوي الأمريكي:
+          # يظهر نصاً في شاشة Zelle داخل PaymentModal (NEXT_PUBLIC = يُبنى وقت البناء).
+          # غيّر قيمة الريبو variable NEXT_PUBLIC_ZELLE_HANDLE ثم أعد الـ dispatch.
+          NEXT_PUBLIC_ZELLE_HANDLE: ${{ vars.NEXT_PUBLIC_ZELLE_HANDLE }}
         run: npm run cf:build
 
       - name: Deploy to Cloudflare Workers
