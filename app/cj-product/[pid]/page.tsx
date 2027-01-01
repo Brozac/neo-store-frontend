@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useCart } from '../../context/CartContext';
 import GlassIcon from '@/components/ui/GlassIcon';
+import { metaTrack } from '../../../lib/metaTrack'; // [pixel-restore] ViewContent/AddToCart
 
 export default function CjProductPage() {
   const { pid } = useParams() as { pid: string };
@@ -39,6 +40,18 @@ export default function CjProductPage() {
   // 💰 v3.1 — السعر الرسمي من المحرك (سيرفر-side · هامش 35% محمي · floor $9.99)
   const sellPrice = Number(product?.laclarcPrice) || 0;
 
+  // [pixel-restore] ViewContent — pid ديال CJ حي ما ديماش فالكاتالوغ؛ إلا ما تطابقش Meta كيتجاهلو
+  useEffect(() => {
+    if (!product) return;
+    metaTrack('ViewContent', {
+      content_name: product.title,
+      content_type: 'product',
+      content_ids: [String(pid)],
+      value: sellPrice,
+      currency: 'USD',
+    });
+  }, [product, pid, sellPrice]);
+
   // 🔒 FIX-XSS (Task 20) — sanitizeDescription كاينة فعلاً دابا (كان التعليق كاذب!)
   // وصف CJ = HTML من أطراف ثالثة غير موثوقة — كنحوّلو لنص عادي آمن 100%:
   // 1) <br>/</p>/</li>/</div>/</h1-6> → سطر جديد (نحافظو على القراءة)
@@ -60,6 +73,15 @@ export default function CjProductPage() {
     // 💰 سعر الـ variant الفعلي من المحرك — متطابق مع اللي غادي يتفلترة
     const v0 = product.variants?.[0] || {};
     const variantPrice = Number(v0.laclarcVariantPrice) || sellPrice;
+
+    // [pixel-restore] AddToCart
+    metaTrack('AddToCart', {
+      content_name: product.title,
+      content_type: 'product',
+      content_ids: [String(pid)],
+      value: variantPrice,
+      currency: 'USD',
+    });
     addToCart({
       id: pid,
       title: product.title,
