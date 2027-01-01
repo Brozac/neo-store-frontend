@@ -73,6 +73,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useCart } from '../context/CartContext';
 import { IMG } from '../../lib/imageOptimizer';
+import { metaTrack } from '../../lib/metaTrack'; // 🆕 [pixel-restore] AddToCart — نفس ids الكاتالوغ
 import GlassIcon from '@/components/ui/GlassIcon';
 // ✨ [glasscard] — بانل الزجاج (hover) — component CSS كيتحمّل بعد globals
 import './ProductCardGlass.css';
@@ -233,6 +234,15 @@ export default function ProductCard({ product, isTouched, eager = false, masonry
   const handleAddToCart = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+
+    // 🆕 [pixel-restore] AddToCart — content_ids = retailer_id ديال الكاتالوغ (D1 id كسلسلة)
+    metaTrack('AddToCart', {
+      content_name: product.title,
+      content_type: 'product',
+      content_ids: [String(product.id)],
+      value: Number(product.price) || 0,
+      currency: 'USD',
+    });
 
     // 🩹 [card-swatches] FIX-VID — الأولوية للـ vid تاع اللون المختار/المعاين
     //    (كان كيصيفط '' دايماً من اللائحة — الباك كان يوقع على أول variant بلا اختيار)

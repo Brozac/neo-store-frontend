@@ -103,10 +103,15 @@ export default async function RootLayout({
   //   variable NEXT_PUBLIC_META_TEST_EVENT_CODE (خطوة البناء فـ deploy.yml).
   //   بلا قيمة فالبناء = السطر ما كيتولدش أصلاً. الـ gate هو اللي كيحمي:
   //   الزوار الحقيقيين (بلا ?meta_test=1) الأحداث ديالهم كتمشي للتقارير الحقيقية عادي.
+  // 🔧 2027-01-01 [pixel-restore] — fallback مقود بالكود: النشر بلا NEXT_PUBLIC_META_PIXEL_ID
+  // فالبناء كان كيخلي السكريبت ما يتحملش → صفر أحداث → 0% catalog match rate.
+  // الـ ID هنا هو المربوط رسمياً بالكاتالوغ 1498892889066767 + CAPI (META_CAPI_PIXEL_ID).
+  const META_PIXEL_ID = String(process.env.NEXT_PUBLIC_META_PIXEL_ID || '1011930368535433')
+    .replace(/[^\d]/g, '');
   const metaTestCode = String(process.env.NEXT_PUBLIC_META_TEST_EVENT_CODE || '')
     .replace(/[^0-9a-zA-Z]/g, '');
   const metaTestLine = metaTestCode
-    ? `if (/meta_test=1/.test(location.search)) fbq('init', '${String(process.env.NEXT_PUBLIC_META_PIXEL_ID).replace(/[^\d]/g, '')}', {}, {testEventCode: '${metaTestCode}'});`
+    ? `if (/meta_test=1/.test(location.search)) fbq('init', '${META_PIXEL_ID}', {}, {testEventCode: '${metaTestCode}'});`
     : '';
 
   return (
@@ -131,7 +136,7 @@ export default async function RootLayout({
 
         {/* Meta Pixel — ⚡ Phase 3: lazyOnload — التتبع لا يزاحم تفاعل الزبون الأول (INP) */}
         {/* ✓ Task 13: الـ ID منقّى بأرقام فقط [^\d] — ما فيهاش XSS */}
-        {process.env.NEXT_PUBLIC_META_PIXEL_ID && (
+        {META_PIXEL_ID && (
           <Script id="meta-pixel" strategy="lazyOnload">
             {`
               !function(f,b,e,v,n,t,s)
@@ -142,7 +147,7 @@ export default async function RootLayout({
               t.src=v;s=b.getElementsByTagName(e)[0];
               s.parentNode.insertBefore(t,s)}(window, document,'script',
               'https://connect.facebook.net/en_US/fbevents.js');
-              fbq('init', '${String(process.env.NEXT_PUBLIC_META_PIXEL_ID).replace(/[^\d]/g, '')}');
+              fbq('init', '${META_PIXEL_ID}');
               ${metaTestLine}
               fbq('track', 'PageView');
             `}

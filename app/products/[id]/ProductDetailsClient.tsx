@@ -12,6 +12,7 @@ const imgFallback = (e: SyntheticEvent<HTMLImageElement>) => {
   el.src = '/error-bag.png';
 };
 import { flushSync } from 'react-dom'; // F#72 · MWG scoped-component-transitions — مزامنة DOM داخل update callback
+import { metaTrack } from '../../../lib/metaTrack'; // 🆕 [pixel-restore] ViewContent/AddToCart — نفس ids الكاتالوغ
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';                                    // 🆕 Phase 3
@@ -539,6 +540,19 @@ export default function ProductDetailsClient({
   const router = useRouter();
   const { addToCart, totalItemsCount, isMounted } = useCart(); // 🆕 IMMERSIVE — badge السلة الزاجاج فوق المعرض
 
+  // 🆕 [pixel-restore] ViewContent — content_ids = retailer_id ديال الكاتالوغ (D1 id كسلسلة).
+  // metaTrack كيصبر على lazyOnload pixel باش ما يضيعش الحدث فأول mount.
+  useEffect(() => {
+    metaTrack('ViewContent', {
+      content_name: product.title,
+      content_type: 'product',
+      content_ids: [String(product.id)],
+      value: Number(product.price) || 0,
+      currency: 'USD',
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [product.id]);
+
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
   const [showVideo, setShowVideo] = useState(false);
   const [quantity, setQuantity] = useState(1);
@@ -893,6 +907,15 @@ export default function ProductDetailsClient({
   };
 
   const handleAddToCart = () => {
+    // 🆕 [pixel-restore] AddToCart — نفس ids الكاتالوغ (D1 id كسلسلة)
+    metaTrack('AddToCart', {
+      content_name: product.title,
+      content_type: 'product',
+      content_ids: [String(product.id)],
+      value: Number(displayPrice) || 0,
+      currency: 'USD',
+    });
+
     const resolvedVid = matchedVariant?.vid || '';
 
     addToCart({
